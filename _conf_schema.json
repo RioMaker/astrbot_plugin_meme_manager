@@ -1,0 +1,26 @@
+{
+  "admin_only": {
+    "description": "仅限 AstrBot 管理员维护表情包",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后只有 AstrBot 管理员能收藏、编辑和删除。关闭时成员可收藏，且只能修改和删除自己收藏的图片。所有人都能查找和发送。"
+  },
+  "max_items": {
+    "description": "每个群聊或私聊的收藏上限",
+    "type": "int",
+    "default": 300,
+    "hint": "范围为 1 至 2000 张。调低上限会暂停新增，保留已有收藏。"
+  },
+  "max_image_mb": {
+    "description": "单张图片大小上限（MiB）",
+    "type": "int",
+    "default": 5,
+    "hint": "范围为 1 至 16 MiB。支持 PNG、JPEG、GIF 和 WebP。"
+  },
+  "max_total_mb": {
+    "description": "所有会话共用的图片容量上限（MiB）",
+    "type": "int",
+    "default": 1024,
+    "hint": "范围为 1 至 10240 MiB。只统计已收藏的图片原始字节，达到上限后需删除部分收藏或调高上限。"
+  }
+}

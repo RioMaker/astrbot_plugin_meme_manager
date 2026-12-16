@@ -1,0 +1,10 @@
+name: astrbot_plugin_meme_manager
+display_name: 表情包管理
+short_desc: 在 QQ 群聊和私聊中收藏、搜索和发送表情包。
+desc: 回复一张图片即可收藏。支持按名称和标签搜索、按编号发送、随机抽取、编辑和删除。各群与私聊分别保存。
+version: "0.1.0"
+author: Rio
+repo: ""
+astrbot_version: ">=4.29.4,<5"
+support_platforms:
+  - aiocqhttp
