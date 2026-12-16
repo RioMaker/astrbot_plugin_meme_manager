@@ -1,0 +1,13 @@
+{
+  "views": {
+    "gallery": {
+      "title": "表情包管理",
+      "description": "按图库上传、预览、分类和删除表情包。"
+    }
+  },
+  "pages": {
+    "gallery": {
+      "title": "表情包管理"
+    }
+  }
+}

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>表情包管理</title>
+  <link rel="stylesheet" href="./gallery.css">
+  <script type="module" src="./gallery.js"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprites" aria-hidden="true">
+  <symbol id="sticker" viewBox="0 0 64 64">
+    <path fill="#7361e8" d="M32 2a30 30 0 1 0 0 60c4 0 8-1 12-3l15-15A30 30 0 0 0 32 2Z"/>
+    <path fill="#c2baff" d="m43 60 2-10q1-5 6-5l9-2Z"/>
+    <path d="M17 28v-4m16 1 5 3-5 2m-14 7c3 6 12 7 17 2" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <path fill="#ffd36b" d="M49 1q1 9 10 10-9 2-10 10-1-8-10-10 9-1 10-10Z"/>
+  </symbol>
+  <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-1 5M20 5v6h-6"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7q0-2 2-2h5l2 3h7q2 0 2 2v8q0 2-2 2H5q-2 0-2-2Z"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 14q0 1 2 1h8q2 0 2-1l1-14M10 10v7m4-7v7"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4 10-10"/></symbol>
+  <symbol id="batch" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="m7 12 3 3 7-7"/></symbol>
+  <symbol id="back" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="m10 5 7 7-7 7"/></symbol>
+</svg>
+
+<main>
+  <header>
+    <svg class="logo" aria-hidden="true"><use href="#sticker"/></svg>
+    <h1>表情包管理</h1>
+    <button id="reload" class="icon" title="刷新图库" aria-label="刷新图库"><svg><use href="#refresh"/></svg></button>
+    <button id="upload" class="primary" disabled><svg><use href="#plus"/></svg>上传表情包</button>
+  </header>
+  <div class="tools">
+    <div class="scope field">
+      <svg><use href="#folder"/></svg>
+      <select id="scope" aria-label="选择图库" disabled></select>
+      <svg><use href="#down"/></svg>
+    </div>
+    <label class="search field"><svg><use href="#search"/></svg>
+      <input id="keyword" aria-label="搜索表情包" type="search" placeholder="搜索名称、标签或分类" maxlength="64" disabled>
+    </label>
+    <button id="select" disabled><svg><use href="#batch"/></svg><span>批量管理</span></button>
+  </div>
+  <nav id="categories" aria-label="按分类筛选"></nav>
+  <div class="actions" id="actions" hidden>
+    <label><input type="checkbox" id="all"> 本页全选</label>
+    <span id="selected"></span>
+    <button id="organize"><svg><use href="#folder"/></svg>分类</button>
+    <button id="remove" class="red"><svg><use href="#trash"/></svg>删除</button>
+  </div>
+  <section id="status" role="status">正在读取图库…</section>
+  <section id="grid" aria-label="表情包列表"></section>
+  <section id="empty" hidden>
+    <svg class="illustration" viewBox="0 0 220 138" aria-hidden="true">
+      <ellipse cx="111" cy="124" rx="84" ry="8" fill="#776bea" opacity=".10"/>
+      <g transform="rotate(-13 83 74)">
+        <rect x="39" y="26" width="94" height="94" rx="22" fill="#fff" stroke="#dedafb" stroke-width="2"/>
+        <rect x="46" y="33" width="80" height="80" rx="16" fill="#ebe8ff"/>
+        <use href="#sticker" x="54" y="41" width="64" height="64"/>
+      </g>
+      <g transform="rotate(13 152 84)">
+        <circle cx="152" cy="84" r="40" stroke="#eadfeb" stroke-width="2" fill="white"/>
+        <circle cx="152" cy="84" r="34" fill="#ffcf65"/>
+        <path d="M136 81q4-8 9 0m14 0q4-8 9 0m-28 10q12 17 24 0" fill="none" stroke="#5d391c" stroke-width="4" stroke-linecap="round"/>
+      </g>
+      <path fill="#9387ed" d="M163 7q2 11 13 13-11 2-13 13-2-11-13-13 11-2 13-13ZM20 76q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9Z"/>
+      <circle cx="200" cy="55" r="4" fill="#ffa878"/><circle cx="28" cy="29" r="4" fill="#78cdb4"/>
+    </svg>
+    <h2 id="emptyTitle"></h2><p id="emptyHint"></p>
+    <button id="emptyAction"></button>
+  </section>
+  <footer hidden>
+    <span id="stats"></span>
+    <div id="pager">
+      <button id="prev" class="icon" aria-label="上一页"><svg><use href="#back"/></svg></button>
+      <span id="page"></span>
+      <button id="nextPage" class="icon" aria-label="下一页"><svg><use href="#next"/></svg></button>
+    </div>
+  </footer>
+  <p id="note" hidden>在目标群聊或私聊发送 <code>/表情包</code>，刷新后即可切换到对应图库。</p>
+</main>
+<div id="drag" hidden>松开鼠标，添加到上传列表</div>
+<input id="files" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+<dialog id="dialog" aria-labelledby="title">
+  <div id="form">
+    <div class="heading"><h2 id="title"></h2><button class="icon flat" type="button" id="dismiss" aria-label="关闭"><svg><use href="#close"/></svg></button></div>
+    <div id="body">
+      <p id="destination"></p>
+      <div id="picture" hidden><img id="original" alt="表情包原图"><span id="info"></span></div>
+      <div id="queue" hidden></div>
+      <button type="button" id="more"><svg><use href="#plus"/></svg>继续添加</button>
+      <label id="caption">名称和标签<input id="label" maxlength="48" placeholder="好耶 开心 庆祝"></label>
+      <div id="classify">
+        <label>分类<input id="category" maxlength="20" placeholder="输入新分类，留空为未分类"></label>
+        <div id="suggestions"></div>
+      </div>
+      <p id="warning" hidden></p>
+      <p id="error" role="alert" hidden></p>
+    </div>
+    <div class="bottom">
+      <button type="button" id="discard" class="flat red"><svg><use href="#trash"/></svg>删除</button>
+      <button type="button" id="cancel">取消</button>
+      <button type="button" id="confirm" class="primary">保存</button>
+    </div>
+  </div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<template id="item">
+  <article>
+    <button class="card">
+      <span class="frame"><img loading="lazy" alt=""><span class="tick"><svg><use href="#check"/></svg></span></span>
+      <span class="detail"><strong></strong><small><span class="badge"></span><span class="num"></span></small></span>
+    </button>
+    <button class="icon trash"><svg><use href="#trash"/></svg></button>
+  </article>
+</template>
+</body>
+</html>

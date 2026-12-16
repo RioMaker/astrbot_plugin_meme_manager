@@ -1,12 +1,14 @@
 """Exercise real AstrBot decorators, message components and the command parser offline."""
 
 import base64
+import json
 import os
 import unittest
 from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image as PILImage
@@ -92,6 +94,121 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("表情包管理", result[0].text)
         event = self.event("我有好多表情包")
         self.assertFalse(all(f.filter(event, {}) for f in self.handler.event_filters))
+
+    async def test_webui_entry(self):
+        from html.parser import HTMLParser
+
+        import yaml
+        from astrbot.dashboard.services.plugin_page_service import PluginPageService
+
+        root = Path(__file__).resolve().parents[1]
+        ids = []
+
+        class PageParser(HTMLParser):
+            def handle_starttag(self, tag, attrs):
+                if element_id := dict(attrs).get("id"):
+                    ids.append(element_id)
+
+        PageParser().feed((root / "views/gallery/index.html").read_text("utf8"))
+        self.assertIn("upload", ids)
+        self.assertEqual(len(ids), len(set(ids)), "页面中的元素标识必须唯一")
+        metadata = yaml.safe_load((root / "metadata.yaml").read_text("utf8"))
+        translations = json.loads(
+            (root / ".astrbot-plugin/i18n/zh-CN.json").read_text("utf8")
+        )
+        service = PluginPageService(SimpleNamespace(plugin_store_path=root.parent))
+        plugin = SimpleNamespace(
+            name=metadata["name"],
+            reserved=False,
+            root_dir_name=root.name,
+            views=[
+                SimpleNamespace(**spec, description="") for spec in metadata["views"]
+            ],
+        )
+        pages = await service.serialize_plugin_pages(plugin)
+        self.assertEqual([p["name"] for p in pages], ["gallery"])
+        self.assertEqual(metadata["views"][0]["title"], "表情包管理")
+        self.assertEqual(pages[0].get("target", "plugin_page"), "plugin_page")
+        self.assertEqual(
+            service.get_by_path(translations, pages[0]["i18n_key"] + ".title"),
+            "表情包管理",
+        )
+
+    async def test_authenticated_dashboard_round_trip(self):
+        import httpx
+        from astrbot.api.star import Context
+        from astrbot.dashboard.api.plugins import _call_plugin_extension
+        from starlette.applications import Starlette
+        from starlette.routing import Route
+
+        class TestContext:
+            registered_web_apis = []
+            register_web_api = Context.register_web_api
+
+        context = TestContext()
+        plugin = self.plugin_class(context, {})
+        await plugin.initialize()
+        self.addAsyncCleanup(plugin.terminate)
+        self.assertEqual(len(context.registered_web_apis), 6)
+
+        async def handle(request):
+            return await _call_plugin_extension(
+                request.path_params["path"], request, username
+            )
+
+        app = Starlette(routes=[Route("/{path:path}", handle, methods=["GET", "POST"])])
+        app.state.core_lifecycle = SimpleNamespace(star_context=context)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test/astrbot_plugin_meme_manager/",
+        ) as client:
+            username = None
+            self.assertEqual((await client.get("index")).status_code, 401)
+            username = "admin"
+            self.assertEqual(
+                (
+                    await client.get("index", headers={"Sec-Fetch-Site": "cross-site"})
+                ).status_code,
+                403,
+            )
+            index = await client.get("index")
+            self.assertEqual(index.headers["cache-control"], "no-store")
+            scope = index.json()["scopes"][0]["key"]
+            endpoint = f"upload/{scope}/" + "开心".encode().hex()
+            reply = await client.post(
+                endpoint, files={"file": ("好耶.png", self.data, "image/png")}
+            )
+            self.assertEqual(reply.json(), {"id": 1, "label": "好耶", "created": True})
+            self.assertEqual(
+                (
+                    await client.post(endpoint, files={"file": ("bad.png", b"bad")})
+                ).status_code,
+                400,
+            )
+            self.assertEqual(
+                (await client.post("delete", content=b"{}")).status_code, 400
+            )
+            listing = (await client.post("listing", json={"scope": scope})).json()
+            self.assertEqual(listing["items"][0]["category"], "开心")
+            preview = (
+                await client.post("preview", json={"scope": scope, "id": 1})
+            ).json()
+            self.assertEqual(base64.b64decode(preview["src"].split(",")[1]), self.data)
+            payload = {"scope": scope, "ids": [1], "category": "猫猫"}
+            self.assertEqual(
+                (await client.post("update", json=payload)).json()["count"], 1
+            )
+            self.assertEqual(
+                (await client.post("delete", json=payload)).status_code, 400
+            )
+            self.assertEqual(
+                (
+                    await client.post("delete", json={**payload, "confirmed": True})
+                ).json()["count"],
+                1,
+            )
+        await plugin.terminate()
+        self.assertFalse(context.registered_web_apis)
 
     async def test_admin_only_rejects_before_opening_image(self):
         self.plugin = self.plugin_class(None, {"admin_only": True})

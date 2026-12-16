@@ -1,0 +1,176 @@
+"""Dashboard operations. Always resolve a selected library before accessing an image."""
+
+import base64
+import hashlib
+import json
+from io import BytesIO
+
+from PIL import Image
+
+from .library import Actor, Library, checked_category, checked_label
+from .media import MemeError
+
+WEB_SCOPE = "dashboard"
+PAGE_SIZE = 24
+
+
+def scope_key(scope: str) -> str:
+    return hashlib.sha256(scope.encode()).hexdigest()
+
+
+def scope_name(scope: str) -> str:
+    if scope == WEB_SCOPE:
+        return "管理图库 · 仅后台"
+    platform, bot, kind, target = json.loads(scope)
+    kind = "群聊" if kind == "group" else "私聊"
+    return f"{kind} {target} · {platform} / {bot}"
+
+
+def data_url(image: bytes, mime: str) -> str:
+    return f"data:{mime};base64," + base64.b64encode(image).decode("ascii")
+
+
+def checked_ids(value) -> list[int]:
+    if (
+        not isinstance(value, list)
+        or not 1 <= len(value) <= PAGE_SIZE
+        or any(type(i) is not int or not 1 <= i < 2**53 for i in value)
+        or len(set(value)) != len(value)
+    ):
+        raise MemeError("请选择本页中的表情包。")
+    return value
+
+
+class Gallery:
+    def __init__(self, library: Library):
+        self.library = library
+
+    def _scopes(self) -> dict[str, str]:
+        with self.library.connect() as db:
+            scopes = db.execute("SELECT scope FROM libraries ORDER BY scope").fetchall()
+        return {scope_key(s): s for s in [WEB_SCOPE, *(row[0] for row in scopes)]}
+
+    def _actor(self, key: str) -> Actor:
+        if not isinstance(key, str) or not (scope := self._scopes().get(key)):
+            raise MemeError("图库不存在，请刷新后重新选择。")
+        # These operations are only exposed through the authenticated Dashboard.
+        return Actor(scope, "dashboard", True)
+
+    def index(self):
+        settings = self.library.settings
+        return {
+            "scopes": [
+                {"key": key, "name": scope_name(scope)}
+                for key, scope in self._scopes().items()
+            ],
+            "maxBytes": settings.max_image_bytes,
+            "maxItems": settings.max_items,
+            "maxTotal": settings.max_total_bytes,
+        }
+
+    def listing(self, payload: dict):
+        scope = self._actor(payload.get("scope")).scope
+        category = payload.get("category")
+        keyword = payload.get("keyword", "")
+        page = payload.get("page", 1)
+        if type(page) is not int or page < 1:
+            raise MemeError("页码无效。")
+        if not isinstance(keyword, str) or len(keyword) > 64:
+            raise MemeError("搜索词不能超过 64 个字符。")
+        clause = "scope=? AND instr(lower(label || ' ' || category), lower(?))"
+        args = [scope, keyword.strip()]
+        if category is not None:
+            clause += " AND category=?"
+            args.append(checked_category(category))
+        with self.library.connect() as db:
+            db.execute("BEGIN")
+            groups = db.execute(
+                "SELECT category, count(*) FROM memes WHERE scope=? GROUP BY category ORDER BY category",
+                (scope,),
+            ).fetchall()
+            total = db.execute(
+                "SELECT count(*) FROM memes WHERE " + clause, args
+            ).fetchone()[0]
+            used = db.execute(
+                "SELECT coalesce(sum(length(original)),0) FROM memes"
+            ).fetchone()[0]
+            pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+            page = min(page, pages)
+            rows = db.execute(
+                "SELECT id, label, category, preview, length(original) FROM memes WHERE "
+                + clause
+                + " ORDER BY id DESC LIMIT ? OFFSET ?",
+                (*args, PAGE_SIZE, (page - 1) * PAGE_SIZE),
+            ).fetchall()
+        return {
+            "categories": [{"name": name, "count": n} for name, n in groups],
+            "items": [
+                {
+                    "id": number,
+                    "label": label,
+                    "category": category,
+                    "thumbnail": data_url(preview, "image/jpeg"),
+                    "size": size,
+                }
+                for number, label, category, preview, size in rows
+            ],
+            "total": total,
+            "page": page,
+            "pages": pages,
+            "used": used,
+        }
+
+    def preview(self, payload: dict):
+        actor = self._actor(payload.get("scope"))
+        (number,) = checked_ids([payload.get("id")])
+        data = self.library.fetch(actor, number=number)
+        with Image.open(BytesIO(data), formats=("JPEG", "PNG", "GIF", "WEBP")) as image:
+            return {
+                "src": data_url(data, Image.MIME[image.format]),
+                "format": image.format,
+                "width": image.width,
+                "height": image.height,
+            }
+
+    def upload(self, scope: str, category: str, label: str, data: bytes):
+        actor = self._actor(scope)
+        number, name, created = self.library.store(actor, label, data, category)
+        return {"id": number, "label": name, "created": created}
+
+    def update(self, payload: dict):
+        return self._change(payload, delete=False)
+
+    def delete(self, payload: dict):
+        if payload.get("confirmed") is not True:
+            raise MemeError("请先确认要删除的表情包。")
+        return self._change(payload, delete=True)
+
+    def _change(self, payload: dict, *, delete: bool):
+        scope = self._actor(payload.get("scope")).scope
+        ids = checked_ids(payload.get("ids"))
+        condition = "scope=? AND id IN (" + ",".join("?" for _ in ids) + ")"
+        args = (scope, *ids)
+        with self.library.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            count = db.execute(
+                "SELECT count(*) FROM memes WHERE " + condition, args
+            ).fetchone()[0]
+            if count != len(ids):
+                raise MemeError("选中的图片不在当前图库或已被删除，请刷新后重试。")
+            if delete:
+                db.execute("DELETE FROM memes WHERE " + condition, args)
+            else:
+                category = checked_category(payload.get("category"))
+                if "label" in payload:
+                    if len(ids) != 1:
+                        raise MemeError("只能单独修改一张图片的名称。")
+                    db.execute(
+                        "UPDATE memes SET category=?, label=? WHERE " + condition,
+                        (category, checked_label(payload["label"]), *args),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE memes SET category=? WHERE " + condition,
+                        (category, *args),
+                    )
+        return {"count": count}

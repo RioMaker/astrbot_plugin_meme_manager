@@ -13,6 +13,7 @@ from astrbot.api.star import Context, Star, StarTools
 from astrbot.core.star.filter.command import GreedyStr
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
+from .admin import GalleryAPI
 from .library import Actor, Library, Settings, checked_label
 from .media import MemeError, contact_sheet, read_image
 
@@ -76,6 +77,13 @@ class MemeManager(Star):
         )
         self.temp_dir = Path(get_astrbot_temp_path())
         self.media_slots = asyncio.Semaphore(2)
+        self.gallery = GalleryAPI(context, PLUGIN_NAME, self.library, self.media_slots)
+
+    async def initialize(self):
+        self.gallery.register()
+
+    async def terminate(self):
+        self.gallery.close()
 
     @filter.platform_adapter_type(filter.PlatformAdapterType.AIOCQHTTP)
     @filter.command("表情包", alias={"表情包管理"})
@@ -93,14 +101,15 @@ class MemeManager(Star):
 
     async def _handle(self, event: AstrMessageEvent, args: str):
         action, _, rest = args.partition(" ")
+        actor = actor_for(event)
         if action in {"", "帮助", "help"}:
+            await asyncio.to_thread(self.library.remember, actor)
             permissions = (
                 "仅 AstrBot 管理员可以收藏、编辑和删除。"
                 if self.library.settings.admin_only
                 else "收藏者和 AstrBot 管理员可编辑、删除。"
             )
             return event.plain_result(HELP + permissions)
-        actor = actor_for(event)
         if action in {"收藏", "添加"}:
             self.library.require_write(actor)
             label = checked_label(rest)

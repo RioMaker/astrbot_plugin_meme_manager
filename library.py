@@ -43,48 +43,86 @@ class Actor:
 
 
 def checked_label(label: str) -> str:
+    if not isinstance(label, str):
+        raise MemeError("请填写表情包名称。")
     label = " ".join(label.split())
     if not label or len(label) > 48:
         raise MemeError("请填写名称，可用空格追加标签，合计最多 48 个字符。")
     return label
 
 
+def checked_category(value: str) -> str:
+    if not isinstance(value, str):
+        raise MemeError("请填写有效的分类。")
+    name = " ".join(value.split())
+    if len(name) > 20 or name == "全部" or "\x00" in name:
+        raise MemeError("分类最多 20 个字符，不能命名为「全部」。")
+    return "" if name == "未分类" else name
+
+
 class Library:
     def __init__(self, path: Path, settings: Settings):
         self.path = path
         self.settings = settings
-        with self._connect() as db:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute(
                 """CREATE TABLE IF NOT EXISTS memes (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     scope TEXT NOT NULL,
                     owner TEXT NOT NULL,
                     label TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT '',
                     digest BLOB NOT NULL,
                     preview BLOB NOT NULL,
                     original BLOB NOT NULL,
                     UNIQUE(scope, digest)
                 )"""
             )
+            # Keep all existing IDs, image bytes, labels and owners when upgrading.
+            if "category" not in {
+                row[1] for row in db.execute("PRAGMA table_info(memes)")
+            }:
+                db.execute(
+                    "ALTER TABLE memes ADD COLUMN category TEXT NOT NULL DEFAULT ''"
+                )
+            db.execute("CREATE TABLE IF NOT EXISTS libraries (scope TEXT PRIMARY KEY)")
+            db.execute(
+                "INSERT OR IGNORE INTO libraries SELECT DISTINCT scope FROM memes"
+            )
 
     @contextmanager
-    def _connect(self):
+    def connect(self):
         # A command runs in one worker thread and owns its connection.
         with closing(sqlite3.connect(self.path)) as db, db:
             yield db
+
+    def remember(self, actor: Actor):
+        """Keep a chat selectable even before the first upload or after deleting the last image."""
+        with self.connect() as db:
+            db.execute("INSERT OR IGNORE INTO libraries VALUES (?)", (actor.scope,))
 
     def require_write(self, actor: Actor):
         if self.settings.admin_only and not actor.admin:
             raise MemeError("仅 AstrBot 管理员可以收藏、编辑或删除表情包。")
 
     def add(self, actor: Actor, label: str, image: bytes) -> str:
+        number, label, created = self.store(actor, label, image)
+        if not created:
+            return f"这张图已经收藏过了，编号 #{number} {label}。"
+        return f"已收藏 #{number} {label}\n发送用 /表情包 发送 {number}"
+
+    def store(
+        self, actor: Actor, label: str, image: bytes, category: str = ""
+    ) -> tuple[int, str, bool]:
         self.require_write(actor)
         label = checked_label(label)
+        category = checked_category(category)
         if len(image) > self.settings.max_image_bytes:
             raise MemeError("图片超过单张大小上限。")
         digest = hashlib.sha256(image).digest()
         preview = make_preview(image)
-        with self._connect() as db:
+        with self.connect() as db:
             # Serialize quota checks and insertion, even for concurrent uploads.
             db.execute("BEGIN IMMEDIATE")
             found = db.execute(
@@ -92,7 +130,7 @@ class Library:
                 (actor.scope, digest),
             ).fetchone()
             if found:
-                return f"这张图已经收藏过了，编号 #{found[0]} {found[1]}。"
+                return found[0], found[1], False
             count = db.execute(
                 "SELECT count(*) FROM memes WHERE scope=?", (actor.scope,)
             ).fetchone()[0]
@@ -103,19 +141,20 @@ class Library:
             ).fetchone()[0]
             if used + len(image) > self.settings.max_total_bytes:
                 raise MemeError("表情包总容量已满，请联系管理员。")
+            db.execute("INSERT OR IGNORE INTO libraries VALUES (?)", (actor.scope,))
             cursor = db.execute(
-                """INSERT INTO memes (scope, owner, label, digest, preview, original)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (actor.scope, actor.user, label, digest, preview, image),
+                """INSERT INTO memes (scope, owner, label, category, digest, preview, original)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (actor.scope, actor.user, label, category, digest, preview, image),
             )
-            return f"已收藏 #{cursor.lastrowid} {label}\n发送用 /表情包 发送 {cursor.lastrowid}"
+            return cursor.lastrowid, label, True
 
     def browse(self, actor: Actor, keyword: str, page: int):
         filters = (actor.scope, keyword)
-        with self._connect() as db:
+        with self.connect() as db:
             db.execute("BEGIN")
             count = db.execute(
-                "SELECT count(*) FROM memes WHERE scope=? AND instr(lower(label), lower(?))",
+                "SELECT count(*) FROM memes WHERE scope=? AND instr(lower(label || ' ' || category), lower(?))",
                 filters,
             ).fetchone()[0]
             if not count:
@@ -130,8 +169,8 @@ class Library:
             if not 1 <= page <= pages:
                 raise MemeError(f"共 {pages} 页，请输入 1 至 {pages} 之间的页码。")
             rows = db.execute(
-                """SELECT id, label, preview FROM memes
-                   WHERE scope=? AND instr(lower(label), lower(?))
+                """SELECT id, label || CASE WHEN category='' THEN '' ELSE ' · ' || category END, preview
+                   FROM memes WHERE scope=? AND instr(lower(label || ' ' || category), lower(?))
                    ORDER BY id DESC LIMIT ? OFFSET ?""",
                 (*filters, PAGE_SIZE, (page - 1) * PAGE_SIZE),
             ).fetchall()
@@ -140,7 +179,7 @@ class Library:
     def fetch(
         self, actor: Actor, *, number: int | None = None, keyword: str = ""
     ) -> bytes:
-        with self._connect() as db:
+        with self.connect() as db:
             if number is not None:
                 row = db.execute(
                     "SELECT original FROM memes WHERE scope=? AND id=?",
@@ -149,7 +188,7 @@ class Library:
             else:
                 row = db.execute(
                     """SELECT original FROM memes WHERE id=(
-                        SELECT id FROM memes WHERE scope=? AND instr(lower(label), lower(?))
+                        SELECT id FROM memes WHERE scope=? AND instr(lower(label || ' ' || category), lower(?))
                         ORDER BY random() LIMIT 1
                     )""",
                     (actor.scope, keyword),
@@ -160,7 +199,7 @@ class Library:
 
     def change(self, actor: Actor, number: int, *, new_label: str | None) -> str:
         self.require_write(actor)
-        with self._connect() as db:
+        with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             key = (actor.scope, number)
             found = db.execute(
