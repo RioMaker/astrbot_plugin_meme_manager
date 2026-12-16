@@ -1,10 +1,10 @@
 name: astrbot_plugin_meme_manager
 display_name: 表情包管理
-short_desc: 在 WebUI 上传、预览和分类表情包，在 QQ 群聊和私聊中按需发送。
-desc: 独立管理页面支持多图上传、原图预览、分类和批量删除。聊天中可引用收藏、按名称或分类搜索、按编号发送和随机抽取。各群与私聊分别保存。
-version: "0.2.0"
+short_desc: 让 AI 根据聊天语境挑选表情包，在 WebUI 管理每个会话的图库。
+desc: 支持 AI 按名称、标签、分类和适用场景选图。管理页可上传、预览、分类、限制 AI 使用和批量删除。聊天中可引用收藏、搜索、按编号发送和随机抽取。各群与私聊分别保存。
+version: "0.3.0"
 author: Rio
-repo: ""
+repo: "https://github.com/RioMaker/astrbot_plugin_meme_manager"
 astrbot_version: ">=4.29.4,<5"
 support_platforms:
   - aiocqhttp

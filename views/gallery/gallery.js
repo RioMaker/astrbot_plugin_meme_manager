@@ -181,6 +181,11 @@ function markCategory() {
     btn.setAttribute("aria-pressed", $("category").value.trim() === btn.dataset.name);
   }
 }
+function describePermission() {
+  text("aiStatus", !library.aiEnabled ? "插件配置已关闭 AI 发图。这里的设置会保留。" :
+    $("aiAllowed").checked ? "AI 可按名称、分类和场景选图。只向模型提供文字说明。" :
+    "这张图仍可手动发送，AI 无法检索或发送。");
+}
 function renderQueue() {
   $("queue").replaceChildren(...queue.map(item => {
     const row = el("div");
@@ -226,6 +231,7 @@ function openModal(kind, items) {
     (upload ? " · 每张最多 " + size(library.maxBytes) : preview ? " · #" + first.id : " · " + items.length + " 张"));
   show("picture", preview);
   show("caption", preview);
+  show("aiFields", preview && listing.chat);
   show("queue", !preview);
   show("more", upload);
   show("discard", preview);
@@ -243,6 +249,9 @@ function openModal(kind, items) {
   $("body").scrollTop = 0;
   if (deleting) $("cancel").focus();
   if (preview) {
+    $("aiAllowed").checked = first.aiAllowed;
+    $("aiHint").value = first.aiHint || "";
+    describePermission();
     $("original").src = first.thumbnail;
     $("original").alt = first.label;
     text("info", "正在读取原图…");
@@ -338,7 +347,13 @@ $("confirm").onclick = async () => {
     if (deleting) body.confirmed = true;
     else {
       body.category = name;
-      if (kind === "preview") body.label = $("label").value;
+      if (kind === "preview") {
+        body.label = $("label").value;
+        if (!$("aiFields").hidden) {
+          body.aiAllowed = $("aiAllowed").checked;
+          body.aiHint = $("aiHint").value;
+        }
+      }
     }
     await bridge.apiPost(deleting ? "delete" : "update", body);
     $("dialog").close();
@@ -362,6 +377,7 @@ $("dialog").onclose = () => {
 $("dismiss").onclick = $("cancel").onclick = () => $("dialog").close();
 $("discard").onclick = () => openModal("delete", queue);
 $("category").oninput = markCategory;
+$("aiAllowed").onchange = describePermission;
 $("files").onchange = event => {
   addFiles(event.target.files);
   event.target.value = "";

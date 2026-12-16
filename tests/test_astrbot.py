@@ -1,15 +1,17 @@
 """Exercise real AstrBot decorators, message components and the command parser offline."""
 
+import asyncio
 import base64
 import json
 import os
 import unittest
+from copy import copy
 from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from PIL import Image as PILImage
 
@@ -29,9 +31,11 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         from astrbot_plugin_meme_manager.main import MemeManager
 
         cls.plugin_class = MemeManager
-        (cls.handler,) = star_handlers_registry.get_handlers_by_module_name(
+        handlers = star_handlers_registry.get_handlers_by_module_name(
             MemeManager.__module__
         )
+        (cls.handler,) = (h for h in handlers if h.handler_name == "memes")
+        (cls.hook,) = (h for h in handlers if h.handler_name == "prepare_memes")
         data = BytesIO()
         PILImage.new("RGB", (50, 30), "gold").save(data, "PNG")
         cls.data = data.getvalue()
@@ -88,6 +92,230 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(event.is_stopped())
         self.assertEqual(len(results), 1)
         return results[0].chain
+
+    def tools(self):
+        from astrbot.core.agent.tool import ToolSet
+        from astrbot.core.provider.register import llm_tools
+        from astrbot_plugin_meme_manager.ai import TOOL_NAMES
+
+        tools = ToolSet()
+        for name in TOOL_NAMES:
+            tool = copy(next(t for t in llm_tools.func_list if t.name == name))
+            tool.handler = getattr(self.plugin, name)
+            tools.add_tool(tool)
+        return tools
+
+    async def prepare(self, event, tools=None):
+        from astrbot.api.provider import ProviderRequest
+
+        req = ProviderRequest(prompt=event.message_str)
+        req.func_tool = self.tools() if tools is None else tools
+        event.send = AsyncMock()
+        await self.hook.handler(self.plugin, event, req)
+        return req
+
+    async def test_ai_requires_an_eligible_chat_and_both_tools(self):
+        from astrbot_plugin_meme_manager.gallery import WEB_SCOPE, Gallery, scope_key
+        from astrbot_plugin_meme_manager.main import actor_for
+
+        allowed = self.tools()
+        event = self.event("好耶")
+        gallery = Gallery(self.plugin.library)
+        gallery.upload(scope_key(WEB_SCOPE), "开心", "后台", self.data)
+        self.assertFalse((await self.prepare(event, allowed)).func_tool)
+        self.assertEqual(len(allowed.tools), 2)
+        number, _, _ = self.plugin.library.store(actor_for(event), "好耶", self.data)
+        for other in (
+            self.event("好耶", group=""),
+            self.event("好耶", group="2"),
+            self.event("好耶", user="900"),
+            self.event("好耶", bot="901"),
+            self.event("好耶", platform="other"),
+        ):
+            self.assertFalse((await self.prepare(other, allowed)).func_tool)
+        for names in ([], ["another_plugin"]):
+            event.plugins_name = names
+            self.assertFalse((await self.prepare(event)).func_tool)
+        event.plugins_name = ["*"]
+        self.assertTrue((await self.prepare(event)).func_tool)
+        for index in (0, 1):
+            incomplete = self.tools()
+            incomplete.tools[index].active = False
+            self.assertFalse((await self.prepare(event, incomplete)).func_tool)
+            incomplete.remove_tool(incomplete.tools[index].name)
+            self.assertFalse((await self.prepare(event, incomplete)).func_tool)
+        self.assertNotIn("好耶", await self.plugin.search_chat_memes(event, "好耶"))
+        self.plugin = self.plugin_class(None, {"ai_enabled": False})
+        self.assertFalse((await self.prepare(event, allowed)).func_tool)
+        self.assertEqual(
+            self.plugin.library.fetch(actor_for(event), number=number), self.data
+        )
+
+    async def test_ai_filter_preserves_other_tools_and_fails_closed(self):
+        from astrbot_plugin_meme_manager.main import actor_for
+
+        event = self.event("辛苦了")
+        self.plugin.library.add(actor_for(event), "辛苦了", self.data)
+        tools = self.tools()
+        unrelated = copy(tools.tools[0])
+        unrelated.name = "unrelated"
+        tools.add_tool(unrelated)
+        with patch.object(self.plugin.picker, "has_candidates", side_effect=OSError):
+            req = await self.prepare(event, tools)
+        self.assertEqual(req.func_tool.tools, [unrelated])
+        self.assertEqual(len(tools.tools), 3)
+        self.assertNotIn("辛苦了", await self.plugin.search_chat_memes(event, "辛苦了"))
+        event.platform_meta.name = "webchat"
+        self.assertEqual(
+            (await self.prepare(event, tools)).func_tool.tools, [unrelated]
+        )
+        event.send.assert_not_awaited()
+
+    async def test_ai_via_framework_executor(self):
+        from astrbot_plugin_meme_manager.gallery import Gallery, scope_key
+        from astrbot_plugin_meme_manager.main import actor_for
+
+        if find_spec("astrbot.core.astr_agent_runtime"):
+            from astrbot.core.astr_agent_runtime.tool_executor import (
+                FunctionToolExecutor,
+            )
+        else:
+            from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+
+        event = self.event("熬了三天，终于通关啦！")
+        actor = actor_for(event)
+        self.plugin.library.add(actor, "好耶", self.data)
+        Gallery(self.plugin.library).update(
+            {
+                "scope": scope_key(actor.scope),
+                "ids": [1],
+                "category": "小猫",
+                "aiHint": "通关后庆祝",
+            }
+        )
+        second = BytesIO()
+        PILImage.new("RGB", (50, 30), "silver").save(second, "PNG")
+        self.plugin.library.add(actor, "生日庆祝 开心", second.getvalue())
+        req = await self.prepare(event)
+        self.assertEqual(req.prompt, event.message_str)
+        ctx = SimpleNamespace(
+            context=SimpleNamespace(event=event), tool_call_timeout=10
+        )
+
+        async def execute(name, **params):
+            tool = req.func_tool.get_tool(name)
+            self.assertEqual(set(tool.parameters["properties"]), set(params))
+            results = [
+                r async for r in FunctionToolExecutor.execute(tool, ctx, **params)
+            ]
+            self.assertEqual(len(results), 1)
+            return results[0].content[0].text
+
+        response = await execute("search_chat_memes", query="开心 庆祝")
+        self.assertEqual(
+            json.loads(response),
+            [
+                {"id": "2", "label": "生日庆祝 开心", "category": "", "scene": ""},
+                {"id": "1", "label": "好耶", "category": "小猫", "scene": "通关后庆祝"},
+            ],
+        )
+        # The chat model can choose the most fitting scene even if it ranked second.
+        event.send.assert_not_awaited()
+        sent = await execute("send_chat_meme", meme_id="1")
+        self.assertIn("已发送", sent)
+        event.send.assert_awaited_once()
+        (image,) = event.send.await_args.args[0].chain
+        self.assertEqual(
+            base64.b64decode(image.file.removeprefix("base64://")), self.data
+        )
+        self.assertFalse(event.is_stopped())
+
+    async def test_ai_search_and_send_are_bound_to_a_single_event(self):
+        from astrbot_plugin_meme_manager.main import actor_for
+
+        event = self.event("终于过了")
+        self.plugin.library.add(actor_for(event), "好耶 庆祝", self.data)
+        other = self.event("我也过了", user="102")
+        for e in (event, other):
+            await self.prepare(e)
+        self.assertEqual(await self.plugin.search_chat_memes(event, "困惑"), "[]")
+        await self.plugin.send_chat_meme(event, "1")
+        matches = json.loads(await self.plugin.search_chat_memes(event, "开心 庆祝"))
+        self.assertEqual(
+            matches, [{"id": "1", "label": "好耶 庆祝", "category": "", "scene": ""}]
+        )
+        self.assertNotIn("好耶", await self.plugin.search_chat_memes(event, "好耶"))
+        await self.plugin.send_chat_meme(other, "1")
+        await self.plugin.send_chat_meme(event, "2")
+        await self.plugin.send_chat_meme(event, "../1")
+        event.send.assert_not_awaited()
+        other.send.assert_not_awaited()
+        event.message_obj.sender.user_id = "202"
+        await self.plugin.send_chat_meme(event, "1")
+        event.send.assert_not_awaited()
+        event.message_obj.sender.user_id = "101"
+        event.stop_event()
+        await self.plugin.send_chat_meme(event, "1")
+        event.send.assert_not_awaited()
+
+    async def test_ai_rechecks_eligibility_before_sending(self):
+        from astrbot_plugin_meme_manager.gallery import Gallery, scope_key
+        from astrbot_plugin_meme_manager.main import actor_for
+
+        event = self.event("终于过了")
+        actor = actor_for(event)
+        self.plugin.library.add(actor, "庆祝", self.data)
+        gallery = Gallery(self.plugin.library)
+        payload = {"scope": scope_key(actor.scope), "ids": [1], "category": ""}
+        await self.prepare(event)
+        await self.plugin.search_chat_memes(event, "庆祝")
+        gallery.update({**payload, "aiAllowed": False})
+        await self.plugin.send_chat_meme(event, "1")
+        self.assertFalse((await self.prepare(self.event("庆祝"))).func_tool)
+        self.assertEqual(self.plugin.library.fetch(actor, number=1), self.data)
+        gallery.update({**payload, "aiAllowed": True, "aiHint": "生日庆祝"})
+        await self.plugin.send_chat_meme(event, "1")
+        await self.plugin.search_chat_memes(event, "生日")
+        self.plugin.library.change(actor, 1, new_label=None)
+        await self.plugin.send_chat_meme(event, "1")
+        event.send.assert_not_awaited()
+
+    async def test_ai_concurrent_calls_and_per_chat_cooldown(self):
+        from astrbot_plugin_meme_manager.main import actor_for
+
+        events = [self.event("庆祝", user=u) for u in ("10", "11")]
+        self.plugin.library.add(actor_for(events[0]), "庆祝", self.data)
+        for e in events:
+            await self.prepare(e)
+            await self.plugin.search_chat_memes(e, "庆祝")
+
+        async def send(e):
+            return await self.plugin.send_chat_meme(e, "1")
+
+        with patch("astrbot_plugin_meme_manager.ai.monotonic", return_value=5):
+            await asyncio.gather(send(events[0]), send(events[1]), send(events[0]))
+            self.assertEqual(sum(e.send.await_count for e in events), 1)
+            self.assertFalse((await self.prepare(self.event("庆祝"))).func_tool)
+            private = self.event("庆祝", group="")
+            self.plugin.library.add(actor_for(private), "庆祝", self.data)
+            self.assertTrue((await self.prepare(private)).func_tool)
+        with patch("astrbot_plugin_meme_manager.ai.monotonic", return_value=65):
+            self.assertTrue((await self.prepare(self.event("庆祝"))).func_tool)
+
+    async def test_ai_no_retry_on_uncertain_delivery_even_with_zero_cooldown(self):
+        from astrbot_plugin_meme_manager.main import actor_for
+
+        self.plugin = self.plugin_class(None, {"ai_cooldown_seconds": 0})
+        event = self.event("早安", group="")
+        self.plugin.library.add(actor_for(event), "早安", self.data)
+        await self.prepare(event)
+        await self.plugin.search_chat_memes(event, "早安")
+        event.send.side_effect = TimeoutError("sensitive adapter message")
+        reply = await self.plugin.send_chat_meme(event, "1")
+        self.assertNotIn("sensitive", reply)
+        await self.plugin.send_chat_meme(event, "1")
+        event.send.assert_awaited_once()
+        self.assertTrue((await self.prepare(self.event("早安", group=""))).func_tool)
 
     async def test_alias_help_and_explicit_trigger(self):
         result = await self.run_command("表情包管理")

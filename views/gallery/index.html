@@ -42,7 +42,7 @@
       <svg><use href="#down"/></svg>
     </div>
     <label class="search field"><svg><use href="#search"/></svg>
-      <input id="keyword" aria-label="搜索表情包" type="search" placeholder="搜索名称、标签或分类" maxlength="64" disabled>
+      <input id="keyword" aria-label="搜索表情包" type="search" placeholder="搜索名称、标签、分类或场景" maxlength="64" disabled>
     </label>
     <button id="select" disabled><svg><use href="#batch"/></svg><span>批量管理</span></button>
   </div>
@@ -98,6 +98,11 @@
       <div id="classify">
         <label>分类<input id="category" maxlength="20" placeholder="输入新分类，留空为未分类"></label>
         <div id="suggestions"></div>
+      </div>
+      <div id="aiFields" hidden>
+        <label class="permission"><input id="aiAllowed" type="checkbox">允许 AI 使用这张图</label>
+        <p id="aiStatus"></p>
+        <label>适用场景（选填）<input id="aiHint" maxlength="80" placeholder="例如，朋友终于通关时为他庆祝"></label>
       </div>
       <p id="warning" hidden></p>
       <p id="error" role="alert" hidden></p>

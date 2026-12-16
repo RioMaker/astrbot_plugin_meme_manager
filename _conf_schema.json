@@ -1,4 +1,16 @@
 {
+  "ai_enabled": {
+    "description": "允许 AI 按聊天语境发送表情包",
+    "type": "bool",
+    "default": true,
+    "hint": "需要支持工具调用的聊天模型和启用两个表情包工具的人格。AI 可检索当前会话中允许使用的表情包文字说明，每轮最多发一张。可在管理页单独排除图片。"
+  },
+  "ai_cooldown_seconds": {
+    "description": "AI 发图最短间隔（秒）",
+    "type": "int",
+    "default": 60,
+    "hint": "每个群聊和私聊独立计时，范围为 0 至 3600 秒。0 关闭间隔限制，仍然每轮最多发一张。手动发送不受影响。"
+  },
   "admin_only": {
     "description": "仅限 AstrBot 管理员维护表情包",
     "type": "bool",

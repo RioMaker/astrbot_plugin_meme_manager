@@ -98,15 +98,21 @@ body:has(dialog[open]) { overflow:hidden }
 .heading,.bottom { padding:16px 22px; justify-content:space-between; flex:none }
 .heading { padding-bottom:5px }
 .bottom { justify-content:flex-end; border-top:1px solid var(--line) }
-#body { padding:0 22px 22px; overflow:auto; min-height:0 }
+#body { padding:0 22px 22px; overflow:auto; min-height:0; scroll-padding-block:14px }
 #discard { margin-right:auto; padding:0 5px }
 #destination,#info { font-size:13px; color:var(--muted); overflow-wrap:anywhere }
 #destination { margin-bottom:16px }
 #picture { text-align:center }
+#body:has(#aiFields:not([hidden])) #original { height:clamp(144px,calc(92dvh - 570px),340px) }
+#body:has(#aiFields:not([hidden])) #destination { margin:5px 0 10px }
 #original { display:block; width:100%; height:clamp(150px,33vh,340px); margin-bottom:5px; border-radius:13px; object-fit:contain;
   background:repeating-conic-gradient(#c5c8d038 0 25%,transparent 0 50%) 50% / 24px 24px }
 #body label { display:block; margin:14px 0 0; font-size:13px; font-weight:600 }
 #body label input { display:flex; width:100%; margin-top:6px; font-size:14px; font-weight:400 }
+#aiFields { margin-top:16px; padding-top:14px; border-top:1px solid var(--line) }
+#body label.permission { display:flex; align-items:center; gap:8px; margin:0; cursor:pointer }
+#body #aiAllowed { margin:0; width:16px; height:16px; accent-color:var(--accent); cursor:pointer }
+#aiStatus { margin:5px 0 0; color:var(--muted); font-size:12px; line-height:1.6 }
 #suggestions { gap:6px; flex-wrap:wrap; margin-top:10px }
 #suggestions button { border:1px solid var(--line); min-height:28px; padding:2px 10px }
 #queue { max-height:34vh; overflow:auto }

@@ -41,6 +41,12 @@ def checked_ids(value) -> list[int]:
     return value
 
 
+def checked_hint(value: str) -> str:
+    if not isinstance(value, str) or len(value) > 80 or "\x00" in value:
+        raise MemeError("请填写不超过 80 个字符的适用场景。")
+    return " ".join(value.split())
+
+
 class Gallery:
     def __init__(self, library: Library):
         self.library = library
@@ -66,6 +72,7 @@ class Gallery:
             "maxBytes": settings.max_image_bytes,
             "maxItems": settings.max_items,
             "maxTotal": settings.max_total_bytes,
+            "aiEnabled": settings.ai_enabled,
         }
 
     def listing(self, payload: dict):
@@ -77,7 +84,7 @@ class Gallery:
             raise MemeError("页码无效。")
         if not isinstance(keyword, str) or len(keyword) > 64:
             raise MemeError("搜索词不能超过 64 个字符。")
-        clause = "scope=? AND instr(lower(label || ' ' || category), lower(?))"
+        clause = "scope=? AND instr(lower(label || ' ' || category || ' ' || ai_hint), lower(?))"
         args = [scope, keyword.strip()]
         if category is not None:
             clause += " AND category=?"
@@ -97,12 +104,13 @@ class Gallery:
             pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
             page = min(page, pages)
             rows = db.execute(
-                "SELECT id, label, category, preview, length(original) FROM memes WHERE "
+                "SELECT id, label, category, preview, length(original), ai_allowed, ai_hint FROM memes WHERE "
                 + clause
                 + " ORDER BY id DESC LIMIT ? OFFSET ?",
                 (*args, PAGE_SIZE, (page - 1) * PAGE_SIZE),
             ).fetchall()
         return {
+            "chat": scope != WEB_SCOPE,
             "categories": [{"name": name, "count": n} for name, n in groups],
             "items": [
                 {
@@ -111,8 +119,10 @@ class Gallery:
                     "category": category,
                     "thumbnail": data_url(preview, "image/jpeg"),
                     "size": size,
+                    "aiAllowed": bool(allowed),
+                    "aiHint": hint,
                 }
-                for number, label, category, preview, size in rows
+                for number, label, category, preview, size, allowed, hint in rows
             ],
             "total": total,
             "page": page,
@@ -161,16 +171,29 @@ class Gallery:
                 db.execute("DELETE FROM memes WHERE " + condition, args)
             else:
                 category = checked_category(payload.get("category"))
+                assignments = ["category=?"]
+                values = [category]
                 if "label" in payload:
                     if len(ids) != 1:
                         raise MemeError("只能单独修改一张图片的名称。")
-                    db.execute(
-                        "UPDATE memes SET category=?, label=? WHERE " + condition,
-                        (category, checked_label(payload["label"]), *args),
-                    )
-                else:
-                    db.execute(
-                        "UPDATE memes SET category=? WHERE " + condition,
-                        (category, *args),
-                    )
+                    assignments.append("label=?")
+                    values.append(checked_label(payload["label"]))
+                if "aiHint" in payload or "aiAllowed" in payload:
+                    if scope == WEB_SCOPE or len(ids) != 1:
+                        raise MemeError("请在群聊或私聊图库中单独设置一张图片。")
+                    if "aiHint" in payload:
+                        assignments.append("ai_hint=?")
+                        values.append(checked_hint(payload["aiHint"]))
+                    if "aiAllowed" in payload:
+                        if type(payload["aiAllowed"]) is not bool:
+                            raise MemeError("请选择是否允许 AI 使用。")
+                        assignments.append("ai_allowed=?")
+                        values.append(payload["aiAllowed"])
+                db.execute(
+                    "UPDATE memes SET "
+                    + ", ".join(assignments)
+                    + " WHERE "
+                    + condition,
+                    (*values, *args),
+                )
         return {"count": count}

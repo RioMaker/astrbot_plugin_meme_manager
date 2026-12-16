@@ -18,12 +18,14 @@ class Settings:
     max_items: int
     max_image_bytes: int
     max_total_bytes: int
+    ai_enabled: bool = True
+    ai_cooldown_seconds: int = 60
 
     @classmethod
     def from_config(cls, config):
-        def limit(key, default, maximum):
+        def limit(key, default, maximum, minimum=1):
             try:
-                return max(1, min(maximum, int(config.get(key, default))))
+                return max(minimum, min(maximum, int(config.get(key, default))))
             except (ValueError, TypeError, OverflowError):
                 return default
 
@@ -32,6 +34,8 @@ class Settings:
             max_items=limit("max_items", 300, 2000),
             max_image_bytes=limit("max_image_mb", 5, 16) * MIB,
             max_total_bytes=limit("max_total_mb", 1024, 10240) * MIB,
+            ai_enabled=config.get("ai_enabled", True) is True,
+            ai_cooldown_seconds=limit("ai_cooldown_seconds", 60, 3600, 0),
         )
 
 
@@ -80,12 +84,22 @@ class Library:
                 )"""
             )
             # Keep all existing IDs, image bytes, labels and owners when upgrading.
-            if "category" not in {
-                row[1] for row in db.execute("PRAGMA table_info(memes)")
-            }:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(memes)")}
+            if "category" not in columns:
                 db.execute(
                     "ALTER TABLE memes ADD COLUMN category TEXT NOT NULL DEFAULT ''"
                 )
+            if "ai_allowed" not in columns:
+                db.execute(
+                    "ALTER TABLE memes ADD COLUMN ai_allowed INTEGER NOT NULL DEFAULT 1"
+                )
+            if "ai_hint" not in columns:
+                db.execute(
+                    "ALTER TABLE memes ADD COLUMN ai_hint TEXT NOT NULL DEFAULT ''"
+                )
+            db.execute(
+                "CREATE INDEX IF NOT EXISTS memes_ai ON memes(scope) WHERE ai_allowed=1"
+            )
             db.execute("CREATE TABLE IF NOT EXISTS libraries (scope TEXT PRIMARY KEY)")
             db.execute(
                 "INSERT OR IGNORE INTO libraries SELECT DISTINCT scope FROM memes"
