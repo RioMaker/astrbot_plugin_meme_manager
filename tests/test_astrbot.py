@@ -417,6 +417,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
         PageParser().feed((root / "views/gallery/index.html").read_text("utf8"))
         self.assertIn("upload", ids)
+        self.assertIn("settingsOpen", ids)
+        self.assertIn("settingsDialog", ids)
         self.assertEqual(len(ids), len(set(ids)), "页面中的元素标识必须唯一")
         metadata = yaml.safe_load((root / "metadata.yaml").read_text("utf8"))
         translations = json.loads(
@@ -442,6 +444,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_authenticated_dashboard_round_trip(self):
         import httpx
+        from astrbot.api import AstrBotConfig
         from astrbot.api.star import Context
         from astrbot.dashboard.api.plugins import _call_plugin_extension
         from starlette.applications import Starlette
@@ -452,10 +455,15 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             register_web_api = Context.register_web_api
 
         context = TestContext()
-        plugin = self.plugin_class(context, {})
+        schema = json.loads(
+            (Path(__file__).parents[1] / "_conf_schema.json").read_text("utf8")
+        )
+        path = Path(os.environ["ASTRBOT_ROOT"]) / "test_config.json"
+        config = AstrBotConfig(config_path=str(path), schema=schema)
+        plugin = self.plugin_class(context, config)
         await plugin.initialize()
         self.addAsyncCleanup(plugin.terminate)
-        self.assertEqual(len(context.registered_web_apis), 7)
+        self.assertEqual(len(context.registered_web_apis), 9)
 
         async def handle(request):
             return await _call_plugin_extension(
@@ -470,7 +478,47 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         ) as client:
             username = None
             self.assertEqual((await client.get("index")).status_code, 401)
+            self.assertEqual((await client.get("settings")).status_code, 401)
+            self.assertEqual(
+                (await client.post("settings/save", json={})).status_code, 401
+            )
             username = "admin"
+            preferences = await client.get("settings")
+            self.assertEqual(preferences.headers["cache-control"], "no-store")
+            original = preferences.json()["values"]
+            self.assertEqual(
+                original, {key: field["default"] for key, field in schema.items()}
+            )
+            updated = {
+                **original,
+                "ai_enabled": False,
+                "max_items": 99,
+                "global_private_ai": True,
+                "max_image_mb": 2,
+            }
+            changes = {"values": updated, "base": original}
+            rejected = await client.post(
+                "settings/save", json=changes, headers={"Sec-Fetch-Site": "cross-site"}
+            )
+            self.assertEqual(rejected.status_code, 403)
+            self.assertEqual(
+                (await client.post("settings/save", json={"values": {}})).status_code,
+                400,
+            )
+            saved = await client.post("settings/save", json=changes)
+            self.assertEqual(saved.json(), {"values": updated})
+            self.assertEqual(plugin.library.settings.as_config(), updated)
+            reloaded = AstrBotConfig(config_path=str(path), schema=schema)
+            self.assertEqual(dict(reloaded), updated)
+            self.assertEqual(
+                (await client.post("settings/save", json=changes)).status_code, 400
+            )
+            self.assertEqual((await client.get("settings")).json()["values"], updated)
+            self.assertEqual((await client.get("index")).json()["maxItems"], 99)
+            self.assertFalse((await client.get("index")).json()["aiEnabled"])
+            # Edits in the standard form must be visible when settings are reopened.
+            config.save_config(original)
+            self.assertEqual((await client.get("settings")).json()["values"], original)
             self.assertEqual(
                 (
                     await client.get("index", headers={"Sec-Fetch-Site": "cross-site"})

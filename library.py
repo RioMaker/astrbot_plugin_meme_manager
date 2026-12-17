@@ -13,6 +13,12 @@ PAGE_SIZE = 8
 MIB = 1024 * 1024
 WEB_SCOPE = "dashboard"
 GLOBAL_SCOPE = "global"
+LIMITS = {
+    "ai_cooldown_seconds": (0, 3600),
+    "max_items": (1, 2000),
+    "max_image_mb": (1, 16),
+    "max_total_mb": (1, 10240),
+}
 
 
 @dataclass(frozen=True)
@@ -28,7 +34,8 @@ class Settings:
 
     @classmethod
     def from_config(cls, config):
-        def limit(key, default, maximum, minimum=1):
+        def limit(key, default):
+            minimum, maximum = LIMITS[key]
             try:
                 return max(minimum, min(maximum, int(config.get(key, default))))
             except (ValueError, TypeError, OverflowError):
@@ -36,14 +43,27 @@ class Settings:
 
         return cls(
             admin_only=config.get("admin_only", False) is True,
-            max_items=limit("max_items", 300, 2000),
-            max_image_bytes=limit("max_image_mb", 5, 16) * MIB,
-            max_total_bytes=limit("max_total_mb", 1024, 10240) * MIB,
+            max_items=limit("max_items", 300),
+            max_image_bytes=limit("max_image_mb", 5) * MIB,
+            max_total_bytes=limit("max_total_mb", 1024) * MIB,
             ai_enabled=config.get("ai_enabled", True) is True,
-            ai_cooldown_seconds=limit("ai_cooldown_seconds", 60, 3600, 0),
+            ai_cooldown_seconds=limit("ai_cooldown_seconds", 60),
             global_private_ai=config.get("global_private_ai") is True,
             global_group_commands=config.get("global_group_commands") is True,
         )
+
+    def as_config(self) -> dict[str, bool | int]:
+        """Only expose the editable plugin keys, in the units used by AstrBot."""
+        return {
+            "ai_enabled": self.ai_enabled,
+            "ai_cooldown_seconds": self.ai_cooldown_seconds,
+            "global_private_ai": self.global_private_ai,
+            "global_group_commands": self.global_group_commands,
+            "admin_only": self.admin_only,
+            "max_items": self.max_items,
+            "max_image_mb": self.max_image_bytes // MIB,
+            "max_total_mb": self.max_total_bytes // MIB,
+        }
 
 
 @dataclass(frozen=True)

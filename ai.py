@@ -48,15 +48,16 @@ class MemePicker:
         self.cooldowns: OrderedDict[str, float] = OrderedDict()
 
     def available(self, scope: str) -> bool:
-        now = monotonic()
-        while self.cooldowns and next(iter(self.cooldowns.values())) <= now:
+        # Store send times so a live interval change applies to pending cooldowns.
+        cutoff = monotonic() - self.library.settings.ai_cooldown_seconds
+        while self.cooldowns and next(iter(self.cooldowns.values())) <= cutoff:
             self.cooldowns.popitem(last=False)
         return scope not in self.sending and scope not in self.cooldowns
 
     def finish(self, scope: str):
         self.sending.discard(scope)
-        if seconds := self.library.settings.ai_cooldown_seconds:
-            self.cooldowns[scope] = monotonic() + seconds
+        if self.library.settings.ai_cooldown_seconds:
+            self.cooldowns[scope] = monotonic()
             if len(self.cooldowns) > 4096:
                 self.cooldowns.popitem(last=False)
 

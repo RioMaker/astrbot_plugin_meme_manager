@@ -440,15 +440,144 @@ const chosen = () => listing.items.filter(item => selected.has(item.id));
 $("organize").onclick = () => openModal("classify", chosen());
 $("move").onclick = () => openModal("move", chosen());
 $("remove").onclick = () => openModal("delete", chosen());
+
+// Read the current form each time, including changes made from the plugin list.
+const settingsDialog = $("settingsDialog");
+const settingsNote = $("settingsNote").textContent;
+const groups = [
+  ["AI 发图", ["ai_enabled", "ai_cooldown_seconds"]],
+  ["共享与权限", ["global_private_ai", "global_group_commands", "admin_only"]],
+  ["图库容量", ["max_items", "max_image_mb", "max_total_mb"]]
+];
+let preferences, saving = false, settingsRequest = 0;
+const controls = new Map();
+function drawSettings() {
+  const body = $("settingsBody");
+  body.replaceChildren();
+  controls.clear();
+  for (const [title, keys] of groups) {
+    body.append(el("h3", title));
+    for (const key of keys) {
+      const field = preferences.fields[key];
+      const row = el("div");
+      row.className = "setting";
+      const label = el("label", field.description);
+      const hint = el("p", field.hint);
+      const input = el("input");
+      input.id = label.htmlFor = "pref-" + key;
+      hint.id = input.id + "-hint";
+      input.setAttribute("aria-describedby", hint.id);
+      if (field.type === "bool") {
+        input.type = "checkbox";
+        input.setAttribute("role", "switch");
+        input.checked = preferences.values[key];
+      } else {
+        input.type = "number";
+        input.inputMode = "numeric";
+        input.required = true;
+        input.min = field.min;
+        input.max = field.max;
+        input.step = 1;
+        input.value = preferences.values[key];
+      }
+      controls.set(key, input);
+      row.append(label, hint, input);
+      body.append(row);
+    }
+  }
+  body.scrollTop = 0;
+}
+function settingsError(error) {
+  text("settingsError", error.message || String(error));
+  show("settingsError", true);
+}
+function settingsValues() {
+  return Object.fromEntries(Array.from(controls, ([key,input]) =>
+    [key, input.type === "checkbox" ? input.checked : input.valueAsNumber]));
+}
+function updateSettingsButtons() {
+  const changed = preferences && Object.entries(settingsValues()).some(
+    ([key, value]) => value !== preferences.values[key]);
+  $("settingsSave").disabled = saving || !changed;
+  $("settingsReset").disabled = saving || !preferences;
+  $("settingsClose").disabled = $("settingsCancel").disabled = saving;
+  for (const input of controls.values()) input.disabled = saving;
+  text("settingsSave", saving ? "保存中…" : "保存设置");
+}
+$("settingsOpen").onclick = async () => {
+  const request = ++settingsRequest;
+  preferences = null;
+  controls.clear();
+  text("settingsNote", settingsNote);
+  show("settingsError", false);
+  show("toast", false);
+  text("settingsBody", "正在读取设置…");
+  updateSettingsButtons();
+  settingsDialog.showModal();
+  try {
+    if (!bridge) throw new Error("请在 AstrBot 管理面板中打开「表情包管理」。");
+    const data = await bridge.apiGet("settings");
+    if (request !== settingsRequest || !settingsDialog.open) return;
+    preferences = data;
+    drawSettings();
+    updateSettingsButtons();
+  } catch (error) {
+    if (request !== settingsRequest || !settingsDialog.open) return;
+    text("settingsBody", "");
+    settingsError(error);
+  }
+};
+$("settingsBody").oninput = () => {
+  text("settingsNote", settingsNote);
+  show("settingsError", false);
+  updateSettingsButtons();
+};
+$("settingsReset").onclick = () => {
+  for (const [key,input] of controls) {
+    const value = preferences.fields[key].default;
+    if (input.type === "checkbox") input.checked = value;
+    else input.value = value;
+  }
+  show("settingsError", false);
+  text("settingsNote", "已填入默认值。点击「保存设置」后才会生效，取消可放弃修改。");
+  updateSettingsButtons();
+};
+$("settingsSave").onclick = async () => {
+  if (!preferences || saving) return;
+  for (const [key,input] of controls) {
+    if (!input.validity.valid) {
+      const field = preferences.fields[key];
+      input.focus();
+      settingsError("「" + field.description + "」须为 " + field.min + " 至 " + field.max + " 的整数。");
+      return;
+    }
+  }
+  saving = true;
+  updateSettingsButtons();
+  show("settingsError", false);
+  try {
+    await bridge.apiPost("settings/save", {base:preferences.values, values:settingsValues()});
+    settingsDialog.close();
+    toast("设置已保存并生效");
+    load(true);
+  } catch (error) {
+    settingsError(error);
+  } finally {
+    saving = false;
+    updateSettingsButtons();
+  }
+};
+$("settingsClose").onclick = $("settingsCancel").onclick = () => settingsDialog.close();
+settingsDialog.oncancel = event => { if (saving) event.preventDefault(); };
 document.addEventListener("dragover", event => {
   event.preventDefault();
-  if (!$("dialog").open && !$("upload").disabled) show("drag", true);
+  if (!settingsDialog.open && !$("dialog").open && !$("upload").disabled) show("drag", true);
 });
 document.addEventListener("dragleave", event => { if (!event.relatedTarget) show("drag", false); });
 document.addEventListener("drop", event => {
   event.preventDefault();
   show("drag", false);
-  if (!$("dialog").open || modal?.kind === "upload") addFiles(event.dataTransfer.files);
+  if (!settingsDialog.open && (!$("dialog").open || modal?.kind === "upload")) addFiles(event.dataTransfer.files);
 });
 bridge?.onContext?.(setTheme);
 load(true);

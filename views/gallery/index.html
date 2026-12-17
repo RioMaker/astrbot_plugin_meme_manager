@@ -17,6 +17,9 @@
   </symbol>
   <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-1 5M20 5v6h-6"/></symbol>
+  <symbol id="sliders" viewBox="0 0 24 24">
+    <path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>
+  </symbol>
   <symbol id="folder" viewBox="0 0 24 24"><path d="M3 7q0-2 2-2h5l2 3h7q2 0 2 2v8q0 2-2 2H5q-2 0-2-2Z"/></symbol>
   <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></symbol>
@@ -33,6 +36,7 @@
     <svg class="logo" aria-hidden="true"><use href="#sticker"/></svg>
     <h1>表情包管理</h1>
     <button id="reload" class="icon" title="刷新图库" aria-label="刷新图库"><svg><use href="#refresh"/></svg></button>
+    <button id="settingsOpen" aria-label="插件设置" title="插件设置"><svg><use href="#sliders"/></svg><span>设置</span></button>
     <button id="upload" class="primary" disabled><svg><use href="#plus"/></svg>上传表情包</button>
   </header>
   <div class="tools">
@@ -88,6 +92,22 @@
 </main>
 <div id="drag" hidden>松开鼠标，添加到上传列表</div>
 <input id="files" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+<dialog id="settingsDialog" aria-labelledby="settingsTitle" aria-describedby="settingsNote">
+  <div class="settingsPanel">
+    <div class="heading">
+      <h2 id="settingsTitle">插件设置</h2>
+      <button id="settingsClose" type="button" class="icon flat" aria-label="关闭设置"><svg><use href="#close"/></svg></button>
+    </div>
+    <p id="settingsNote">与插件列表的齿轮配置同步，保存后立即生效。</p>
+    <div id="settingsBody"></div>
+    <p id="settingsError" role="alert" hidden></p>
+    <div class="bottom">
+      <button id="settingsReset" class="flat" type="button">恢复默认值</button>
+      <button id="settingsCancel" type="button">取消</button>
+      <button id="settingsSave" class="primary" type="button">保存设置</button>
+    </div>
+  </div>
+</dialog>
 <dialog id="dialog" aria-labelledby="title">
   <div id="form">
     <div class="heading"><h2 id="title"></h2><button class="icon flat" type="button" id="dismiss" aria-label="关闭"><svg><use href="#close"/></svg></button></div>

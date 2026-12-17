@@ -85,7 +85,9 @@ class MemeManager(Star):
         )
         self.temp_dir = Path(get_astrbot_temp_path())
         self.media_slots = asyncio.Semaphore(2)
-        self.gallery = GalleryAPI(context, PLUGIN_NAME, self.library, self.media_slots)
+        self.gallery = GalleryAPI(
+            context, PLUGIN_NAME, self.library, self.media_slots, config
+        )
         self.picker = MemePicker(self.library)
 
     async def initialize(self):

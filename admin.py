@@ -8,13 +8,15 @@ from astrbot.api import logger, web
 
 from .gallery import Gallery
 from .media import MemeError
+from .settings import SettingsPanel
 
 
 class GalleryAPI:
-    def __init__(self, context, name, library, slots):
+    def __init__(self, context, name, library, slots, config):
         self.context = context
         self.name = name
         self.gallery = Gallery(library)
+        self.settings = SettingsPanel(config, library)
         self.slots = slots
         self.handlers = []
         self.closed = False
@@ -22,6 +24,8 @@ class GalleryAPI:
     def register(self):
         for endpoint, method, action in (
             ("index", "GET", self.gallery.index),
+            ("settings", "GET", self.settings.read),
+            ("settings/save", "POST", self.settings.save),
             ("listing", "POST", self.gallery.listing),
             ("preview", "POST", self.gallery.preview),
             ("upload/<scope>/<category>", "POST", self.gallery.upload),
