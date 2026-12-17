@@ -1,8 +1,8 @@
 name: astrbot_plugin_meme_manager
 display_name: 表情包管理
-short_desc: 让 AI 根据聊天语境挑选表情包，在 WebUI 管理每个会话的图库。
-desc: 支持 AI 按名称、标签、分类和适用场景选图。管理页可上传、预览、分类、限制 AI 使用和批量删除。聊天中可引用收藏、搜索、按编号发送和随机抽取。各群与私聊分别保存。
-version: "0.3.0"
+short_desc: 让开启 AI 聊天的群共用一份表情包，按语境选图，分开管理各会话收藏。
+desc: 支持全局共享图库、仅后台图库和独立的群聊及私聊收藏。AI 按名称、标签、分类和适用场景选图，不自动收图。管理页可批量移动、预览、分类和设置 AI 使用权限。
+version: "0.4.0"
 author: Rio
 repo: "https://github.com/RioMaker/astrbot_plugin_meme_manager"
 astrbot_version: ">=4.29.4,<5"

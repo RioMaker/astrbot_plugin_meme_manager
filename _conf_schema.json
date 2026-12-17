@@ -3,7 +3,19 @@
     "description": "允许 AI 按聊天语境发送表情包",
     "type": "bool",
     "default": true,
-    "hint": "需要支持工具调用的聊天模型和启用两个表情包工具的人格。AI 可检索当前会话中允许使用的表情包文字说明，每轮最多发一张。可在管理页单独排除图片。"
+    "hint": "仅在开启 AI 聊天的会话可用。群聊 AI 可选用本群和全局共享图库中获准的图片，每轮最多一张。需要支持工具调用的模型和允许两个表情包工具的人格。AI 不会自动收藏聊天图片。"
+  },
+  "global_private_ai": {
+    "description": "允许私聊 AI 使用全局共享图库",
+    "type": "bool",
+    "default": false,
+    "hint": "默认只有开启 AI 聊天的群可共享。开启后，已启用 AI 聊天的私聊也能按语境使用共享图。各自收藏仍隔离。"
+  },
+  "global_group_commands": {
+    "description": "允许群员用指令查找和发送全局共享图",
+    "type": "bool",
+    "default": false,
+    "hint": "只对开启 AI 聊天的群生效。开启后，列表、搜索、发送和随机指令也会包含共享图片，包括未授权给 AI 的图。共享图只能在后台维护。"
   },
   "ai_cooldown_seconds": {
     "description": "AI 发图最短间隔（秒）",
@@ -15,10 +27,10 @@
     "description": "仅限 AstrBot 管理员维护表情包",
     "type": "bool",
     "default": false,
-    "hint": "开启后只有 AstrBot 管理员能收藏、编辑和删除。关闭时成员可收藏，且只能修改和删除自己收藏的图片。所有人都能查找和发送。"
+    "hint": "仅在开启 AI 聊天的会话提供指令。开启后仅管理员能维护会话收藏。关闭时成员也可主动收藏、编辑或删除自己的图片。全局共享图库仅后台可维护。"
   },
   "max_items": {
-    "description": "每个群聊或私聊的收藏上限",
+    "description": "每个图库的收藏上限",
     "type": "int",
     "default": 300,
     "hint": "范围为 1 至 2000 张。调低上限会暂停新增，保留已有收藏。"

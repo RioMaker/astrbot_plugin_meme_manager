@@ -3,14 +3,21 @@
 import base64
 import hashlib
 import json
+import sqlite3
 from io import BytesIO
 
 from PIL import Image
 
-from .library import Actor, Library, checked_category, checked_label
+from .library import (
+    GLOBAL_SCOPE,
+    WEB_SCOPE,
+    Actor,
+    Library,
+    checked_category,
+    checked_label,
+)
 from .media import MemeError
 
-WEB_SCOPE = "dashboard"
 PAGE_SIZE = 24
 
 
@@ -21,6 +28,8 @@ def scope_key(scope: str) -> str:
 def scope_name(scope: str) -> str:
     if scope == WEB_SCOPE:
         return "管理图库 · 仅后台"
+    if scope == GLOBAL_SCOPE:
+        return "全局共享图库"
     platform, bot, kind, target = json.loads(scope)
     kind = "群聊" if kind == "group" else "私聊"
     return f"{kind} {target} · {platform} / {bot}"
@@ -54,7 +63,10 @@ class Gallery:
     def _scopes(self) -> dict[str, str]:
         with self.library.connect() as db:
             scopes = db.execute("SELECT scope FROM libraries ORDER BY scope").fetchall()
-        return {scope_key(s): s for s in [WEB_SCOPE, *(row[0] for row in scopes)]}
+        return {
+            scope_key(s): s
+            for s in [WEB_SCOPE, GLOBAL_SCOPE, *(row[0] for row in scopes)]
+        }
 
     def _actor(self, key: str) -> Actor:
         if not isinstance(key, str) or not (scope := self._scopes().get(key)):
@@ -73,6 +85,8 @@ class Gallery:
             "maxItems": settings.max_items,
             "maxTotal": settings.max_total_bytes,
             "aiEnabled": settings.ai_enabled,
+            "globalPrivateAI": settings.global_private_ai,
+            "globalGroupCommands": settings.global_group_commands,
         }
 
     def listing(self, payload: dict):
@@ -110,7 +124,12 @@ class Gallery:
                 (*args, PAGE_SIZE, (page - 1) * PAGE_SIZE),
             ).fetchall()
         return {
-            "chat": scope != WEB_SCOPE,
+            "chat": scope not in (WEB_SCOPE, GLOBAL_SCOPE),
+            "shared": scope == GLOBAL_SCOPE,
+            "moveTarget": {
+                WEB_SCOPE: scope_key(GLOBAL_SCOPE),
+                GLOBAL_SCOPE: scope_key(WEB_SCOPE),
+            }.get(scope),
             "categories": [{"name": name, "count": n} for name, n in groups],
             "items": [
                 {
@@ -133,7 +152,7 @@ class Gallery:
     def preview(self, payload: dict):
         actor = self._actor(payload.get("scope"))
         (number,) = checked_ids([payload.get("id")])
-        data = self.library.fetch(actor, number=number)
+        data = self.library.fetch(actor, number=number, include_shared=False)
         with Image.open(BytesIO(data), formats=("JPEG", "PNG", "GIF", "WEBP")) as image:
             return {
                 "src": data_url(data, Image.MIME[image.format]),
@@ -149,6 +168,36 @@ class Gallery:
 
     def update(self, payload: dict):
         return self._change(payload, delete=False)
+
+    def move(self, payload: dict):
+        """Move dashboard assets in place. Chat collections cannot be published."""
+        source = self._actor(payload.get("scope")).scope
+        target = self._actor(payload.get("target")).scope
+        if payload.get("confirmed") is not True or {source, target} != {
+            WEB_SCOPE,
+            GLOBAL_SCOPE,
+        }:
+            raise MemeError("请确认在管理图库和全局共享图库之间移动图片。")
+        ids = checked_ids(payload.get("ids"))
+        condition = "scope=? AND id IN (" + ",".join("?" for _ in ids) + ")"
+        with self.library.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            count = db.execute(
+                "SELECT count(*) FROM memes WHERE scope=?", (target,)
+            ).fetchone()[0]
+            if count + len(ids) > self.library.settings.max_items:
+                raise MemeError("目标图库剩余容量不足，未移动图片。")
+            try:
+                changed = db.execute(
+                    "UPDATE memes SET scope=? WHERE " + condition,
+                    (target, source, *ids),
+                ).rowcount
+            except sqlite3.IntegrityError as exc:
+                raise MemeError("目标图库已有相同图片，未移动本批图片。") from exc
+            if changed != len(ids):
+                raise MemeError("选中的图片已变化，请刷新后重试。")
+            db.execute("INSERT OR IGNORE INTO libraries VALUES (?)", (target,))
+        return {"count": changed}
 
     def delete(self, payload: dict):
         if payload.get("confirmed") is not True:
@@ -180,7 +229,7 @@ class Gallery:
                     values.append(checked_label(payload["label"]))
                 if "aiHint" in payload or "aiAllowed" in payload:
                     if scope == WEB_SCOPE or len(ids) != 1:
-                        raise MemeError("请在群聊或私聊图库中单独设置一张图片。")
+                        raise MemeError("请在共享、群聊或私聊图库中单独设置一张图片。")
                     if "aiHint" in payload:
                         assignments.append("ai_hint=?")
                         values.append(checked_hint(payload["aiHint"]))

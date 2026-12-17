@@ -67,6 +67,7 @@ nav small { font-size:12px; opacity:.85; font-variant-numeric:tabular-nums }
 #emptyAction { margin-top:20px; color:var(--accent); background:var(--wash); border:0 }
 #note,footer { color:var(--muted); font-size:13px; margin-top:18px }
 #note { text-align:center }
+#access { margin-top:16px; padding:10px 14px; border-radius:10px; color:var(--accent); background:var(--wash); font-size:13px }
 code { color:var(--accent); font-family:inherit }
 #grid { display:grid; gap:17px; grid-template-columns:repeat(auto-fill,minmax(176px,1fr)) }
 article { min-width:0; position:relative }

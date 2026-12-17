@@ -50,7 +50,7 @@ function updateSelection() {
   text("selected", "已选 " + selected.size + " 张");
   $("all").checked = selected.size > 0 && selected.size === listing?.items.length;
   $("all").indeterminate = selected.size > 0 && !$("all").checked;
-  $("organize").disabled = $("remove").disabled = !selected.size;
+  $("organize").disabled = $("move").disabled = $("remove").disabled = !selected.size;
 }
 function clearFilters() {
   category = null;
@@ -62,8 +62,20 @@ function changeFilter(name) {
   page = 1;
   load();
 }
+function sharedAccess() {
+  const ai = library.aiEnabled
+    ? (library.globalPrivateAI ? "开启 AI 聊天的群聊和私聊可由 AI 选图" : "开启 AI 聊天的群可由 AI 选图，私聊不共享")
+    : "AI 发图已关闭";
+  const manual = library.globalGroupCommands ? "开启 AI 聊天的群也可用指令查找和发送" : "群聊指令不显示共享图";
+  return ai + "。" + manual + "。";
+}
 function render() {
   const { items, categories, total, pages, used } = listing;
+  show("access", !listing.chat);
+  text("access", listing.shared ? sharedAccess() + "每张图只存一份。" :
+    "本库仅后台可见。可在「批量管理」中将选中的图片移入全局共享图库。");
+  show("move", !!listing.moveTarget);
+  text("move", listing.shared ? "移回管理图库" : "移入全局共享图库");
   const count = categories.reduce((n, group) => n + group.count, 0);
   const filters = [{ name: null, count }, ...categories];
   $("categories").replaceChildren(...filters.map(group => {
@@ -117,7 +129,7 @@ function render() {
   text("page", total + " 张 · " + page + " / " + pages);
   $("prev").disabled = page === 1;
   $("nextPage").disabled = page === pages;
-  show("note", scope === library.scopes[0].key);
+  show("note", !listing.chat && !listing.shared);
 }
 async function load(refresh = false) {
   clearTimeout(debounce);
@@ -155,6 +167,7 @@ async function load(refresh = false) {
     $("categories").replaceChildren();
     show("empty", false);
     show("note", false);
+    show("access", false);
     document.querySelector("footer").hidden = true;
     text("status", error.message || "图库暂时无法读取。");
     $("status").append(button("重试", () => load(true)));
@@ -183,6 +196,8 @@ function markCategory() {
 }
 function describePermission() {
   text("aiStatus", !library.aiEnabled ? "插件配置已关闭 AI 发图。这里的设置会保留。" :
+    listing.shared ? ($("aiAllowed").checked ? sharedAccess() :
+      "AI 不会检索或发送这张图。群员手动发送权限由插件配置单独控制。") :
     $("aiAllowed").checked ? "AI 可按名称、分类和场景选图。只向模型提供文字说明。" :
     "这张图仍可手动发送，AI 无法检索或发送。");
 }
@@ -222,24 +237,29 @@ function renderQueue() {
 function openModal(kind, items) {
   clearTimeout(debounce);
   const preview = kind === "preview", upload = kind === "upload", deleting = kind === "delete";
+  const moving = kind === "move";
   const first = items[0];
-  const request = { kind, scope, ids: items.map(i => i.id) };
+  const request = { kind, scope, ids: items.map(i => i.id), moveTarget: listing.moveTarget };
   modal = request;
   if (!upload) queue = items.map(item => ({ ...item, src: item.thumbnail }));
-  text("title", {preview:"预览与编辑", upload:"上传表情包", classify:"修改分类", delete:"删除表情包"}[kind]);
+  text("title", {preview:"预览与编辑", upload:"上传表情包", classify:"修改分类",
+    move:listing.shared ? "移回管理图库" : "移入全局共享图库", delete:"删除表情包"}[kind]);
   text("destination", $("scope").selectedOptions[0].textContent +
     (upload ? " · 每张最多 " + size(library.maxBytes) : preview ? " · #" + first.id : " · " + items.length + " 张"));
   show("picture", preview);
   show("caption", preview);
-  show("aiFields", preview && listing.chat);
+  show("aiFields", preview && (listing.chat || listing.shared));
   show("queue", !preview);
   show("more", upload);
   show("discard", preview);
-  show("warning", deleting);
-  show("classify", !deleting);
+  show("warning", deleting || moving || (upload && listing.shared));
+  show("classify", !deleting && !moving);
   show("error", false);
   text("warning", "确定删除以上 " + items.length + " 张表情包？删除后无法恢复。");
-  text("confirm", deleting ? "确认删除" : "保存");
+  if (moving) text("warning", listing.shared ? "移回后，群聊和私聊都无法再使用这些共享图。原编号和标签保留。" :
+    "移入后保留原编号和标签。" + sharedAccess());
+  if (upload && listing.shared) text("warning", "新图默认允许 AI 使用。" + sharedAccess());
+  text("confirm", deleting ? "确认删除" : moving ? "确认移动" : "保存");
   $("confirm").className = deleting ? "danger" : "primary";
   $("label").value = preview ? first.label : "";
   $("category").value = preview ? first.category : category || "";
@@ -247,7 +267,7 @@ function openModal(kind, items) {
   if (!preview) renderQueue();
   if (!$("dialog").open) $("dialog").showModal();
   $("body").scrollTop = 0;
-  if (deleting) $("cancel").focus();
+  if (deleting || moving) $("cancel").focus();
   if (preview) {
     $("aiAllowed").checked = first.aiAllowed;
     $("aiHint").value = first.aiHint || "";
@@ -335,7 +355,7 @@ $("form").onkeydown = event => {
 };
 $("confirm").onclick = async () => {
   if (busy || !modal) return;
-  const {kind, scope:target, ids} = modal;
+  const {kind, scope:target, ids, moveTarget} = modal;
   const name = $("category").value.trim();
   const previous = $("confirm").textContent;
   setBusy(true);
@@ -344,6 +364,13 @@ $("confirm").onclick = async () => {
     if (kind === "upload") return await uploadFiles(target, name);
     const deleting = kind === "delete";
     const body = {scope:target, ids};
+    if (kind === "move") {
+      await bridge.apiPost("move", {...body, target:moveTarget, confirmed:true});
+      $("dialog").close();
+      toast("已移动 " + ids.length + " 张，原编号保留");
+      await load();
+      return;
+    }
     if (deleting) body.confirmed = true;
     else {
       body.category = name;
@@ -386,6 +413,7 @@ $("more").onclick = $("upload").onclick = () => $("files").click();
 $("reload").onclick = () => load(true);
 $("scope").onchange = () => {
   show("toast", false);
+  show("access", false);
   scope = $("scope").value;
   clearFilters();
   $("grid").replaceChildren();
@@ -410,6 +438,7 @@ $("all").onchange = () => {
 };
 const chosen = () => listing.items.filter(item => selected.has(item.id));
 $("organize").onclick = () => openModal("classify", chosen());
+$("move").onclick = () => openModal("move", chosen());
 $("remove").onclick = () => openModal("delete", chosen());
 document.addEventListener("dragover", event => {
   event.preventDefault();

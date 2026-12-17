@@ -26,6 +26,7 @@ class GalleryAPI:
             ("preview", "POST", self.gallery.preview),
             ("upload/<scope>/<category>", "POST", self.gallery.upload),
             ("update", "POST", self.gallery.update),
+            ("move", "POST", self.gallery.move),
             ("delete", "POST", self.gallery.delete),
         ):
             handler = self._guard(action, method)

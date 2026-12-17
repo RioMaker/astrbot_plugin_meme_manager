@@ -46,7 +46,13 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         environment = patch.dict(os.environ, ASTRBOT_ROOT=folder.name)
         environment.start()
         self.addCleanup(environment.stop)
-        self.plugin = self.plugin_class(None, {})
+        self.configs = {}
+        self.context = SimpleNamespace(
+            get_config=lambda umo: self.configs.get(
+                umo, {"provider_settings": {"enable": True}}
+            )
+        )
+        self.plugin = self.plugin_class(self.context, {})
 
     def event(
         self,
@@ -145,10 +151,82 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
             incomplete.remove_tool(incomplete.tools[index].name)
             self.assertFalse((await self.prepare(event, incomplete)).func_tool)
         self.assertNotIn("好耶", await self.plugin.search_chat_memes(event, "好耶"))
-        self.plugin = self.plugin_class(None, {"ai_enabled": False})
+        self.plugin = self.plugin_class(self.context, {"ai_enabled": False})
         self.assertFalse((await self.prepare(event, allowed)).func_tool)
         self.assertEqual(
             self.plugin.library.fetch(actor_for(event), number=number), self.data
+        )
+
+    async def test_shared_ai_group_only_no_automatic_collection_or_per_group_copies(
+        self,
+    ):
+        from astrbot.api.message_components import Image
+        from astrbot_plugin_meme_manager.gallery import Gallery, scope_key
+        from astrbot_plugin_meme_manager.library import GLOBAL_SCOPE
+
+        gallery = Gallery(self.plugin.library)
+        key = scope_key(GLOBAL_SCOPE)
+        gallery.upload(key, "戳一戳", "握拳 加油", self.data)
+        gallery.update(
+            {
+                "scope": key,
+                "ids": [1],
+                "category": "戳一戳",
+                "aiHint": "朋友冲全良时应援",
+            }
+        )
+        for group in ("19", "20"):
+            event = self.event(
+                "今天冲全良！", Image.fromBytes(b"not collected"), group=group
+            )
+            self.assertTrue((await self.prepare(event)).func_tool)
+            self.assertIn("握拳", await self.plugin.search_chat_memes(event, "全良"))
+            await self.plugin.send_chat_meme(event, "1")
+            event.send.assert_awaited_once()
+            (image,) = event.send.await_args.args[0].chain
+            self.assertEqual(
+                base64.b64decode(image.file.removeprefix("base64://")), self.data
+            )
+        self.assertFalse((await self.prepare(self.event("全良", group=""))).func_tool)
+        self.assertFalse((await self.prepare(self.event("全良", group="20"))).func_tool)
+        self.assertIn("没有匹配", (await self.run_command("表情包 发送 1"))[0].text)
+        with self.plugin.library.connect() as db:
+            self.assertEqual(
+                db.execute("SELECT scope, length(original) FROM memes").fetchall(),
+                [(GLOBAL_SCOPE, len(self.data))],
+            )
+            self.assertEqual(
+                db.execute("SELECT scope FROM libraries").fetchall(), [(GLOBAL_SCOPE,)]
+            )
+
+    async def test_disabled_ai_chat_blocks_tools_and_commands_even_after_search(self):
+        from astrbot.api.message_components import Image
+        from astrbot_plugin_meme_manager.gallery import Gallery, scope_key
+        from astrbot_plugin_meme_manager.library import GLOBAL_SCOPE
+
+        self.plugin = self.plugin_class(self.context, {"global_group_commands": True})
+        Gallery(self.plugin.library).upload(
+            scope_key(GLOBAL_SCOPE), "戳一戳", "鼓掌", self.data
+        )
+        event = self.event("鼓掌")
+        await self.prepare(event)
+        self.assertIn("鼓掌", await self.plugin.search_chat_memes(event, "鼓掌"))
+        self.configs[event.unified_msg_origin] = {
+            "provider_settings": {"enable": False}
+        }
+        await self.plugin.send_chat_meme(event, "1")
+        event.send.assert_not_awaited()
+        for config in ({"provider_settings": {"enable": False}}, {}, None):
+            self.configs[event.unified_msg_origin] = config
+            self.assertFalse((await self.prepare(self.event("鼓掌"))).func_tool)
+            for action in ("列表", "发送 1", "随机", "收藏 开心"):
+                result = await self.run_command(
+                    "表情包 " + action, Image.fromBytes(self.data)
+                )
+                self.assertIn("未开启 AI 聊天", result[0].text)
+        self.assertTrue((await self.prepare(self.event("鼓掌", group="20"))).func_tool)
+        self.assertIsInstance(
+            (await self.run_command("表情包 发送 1", group="20"))[0], Image
         )
 
     async def test_ai_filter_preserves_other_tools_and_fails_closed(self):
@@ -305,7 +383,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_ai_no_retry_on_uncertain_delivery_even_with_zero_cooldown(self):
         from astrbot_plugin_meme_manager.main import actor_for
 
-        self.plugin = self.plugin_class(None, {"ai_cooldown_seconds": 0})
+        self.plugin = self.plugin_class(self.context, {"ai_cooldown_seconds": 0})
         event = self.event("早安", group="")
         self.plugin.library.add(actor_for(event), "早安", self.data)
         await self.prepare(event)
@@ -377,7 +455,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         plugin = self.plugin_class(context, {})
         await plugin.initialize()
         self.addAsyncCleanup(plugin.terminate)
-        self.assertEqual(len(context.registered_web_apis), 6)
+        self.assertEqual(len(context.registered_web_apis), 7)
 
         async def handle(request):
             return await _call_plugin_extension(
@@ -422,6 +500,30 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 await client.post("preview", json={"scope": scope, "id": 1})
             ).json()
             self.assertEqual(base64.b64decode(preview["src"].split(",")[1]), self.data)
+            target = listing["moveTarget"]
+            move = {"scope": scope, "target": target, "ids": [1]}
+            self.assertEqual((await client.post("move", json=move)).status_code, 400)
+            self.assertEqual(
+                (await client.post("move", json={**move, "confirmed": True})).json(),
+                {"count": 1},
+            )
+            shared = (await client.post("listing", json={"scope": target})).json()
+            self.assertTrue(shared["shared"])
+            self.assertEqual(shared["items"][0]["id"], 1)
+            self.assertEqual(
+                (
+                    await client.post(
+                        "move",
+                        json={
+                            "scope": target,
+                            "target": scope,
+                            "confirmed": True,
+                            "ids": [1],
+                        },
+                    )
+                ).json(),
+                {"count": 1},
+            )
             payload = {"scope": scope, "ids": [1], "category": "猫猫"}
             self.assertEqual(
                 (await client.post("update", json=payload)).json()["count"], 1
@@ -439,7 +541,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(context.registered_web_apis)
 
     async def test_admin_only_rejects_before_opening_image(self):
-        self.plugin = self.plugin_class(None, {"admin_only": True})
+        self.plugin = self.plugin_class(self.context, {"admin_only": True})
         for command in ("表情包", "表情包 收藏 开心", "表情包 列表"):
             result = await self.run_command(command)
             self.assertIn("管理员", result[0].text)

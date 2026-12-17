@@ -1,6 +1,7 @@
 """SQLite storage for the original images, previews and per-chat metadata."""
 
 import hashlib
+import json
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -10,6 +11,8 @@ from .media import MemeError, make_preview
 
 PAGE_SIZE = 8
 MIB = 1024 * 1024
+WEB_SCOPE = "dashboard"
+GLOBAL_SCOPE = "global"
 
 
 @dataclass(frozen=True)
@@ -20,6 +23,8 @@ class Settings:
     max_total_bytes: int
     ai_enabled: bool = True
     ai_cooldown_seconds: int = 60
+    global_private_ai: bool = False
+    global_group_commands: bool = False
 
     @classmethod
     def from_config(cls, config):
@@ -36,6 +41,8 @@ class Settings:
             max_total_bytes=limit("max_total_mb", 1024, 10240) * MIB,
             ai_enabled=config.get("ai_enabled", True) is True,
             ai_cooldown_seconds=limit("ai_cooldown_seconds", 60, 3600, 0),
+            global_private_ai=config.get("global_private_ai") is True,
+            global_group_commands=config.get("global_group_commands") is True,
         )
 
 
@@ -119,6 +126,27 @@ class Library:
     def require_write(self, actor: Actor):
         if self.settings.admin_only and not actor.admin:
             raise MemeError("仅 AstrBot 管理员可以收藏、编辑或删除表情包。")
+        if actor.scope in (GLOBAL_SCOPE, WEB_SCOPE) and not actor.admin:
+            raise MemeError("请在管理面板中维护此图库。")
+
+    def read_scopes(self, scope: str, *, ai: bool) -> tuple[str | None, str | None]:
+        """Read shared rows in place. Only actual chat scopes can inherit them."""
+        if scope in (WEB_SCOPE, GLOBAL_SCOPE):
+            return (None, None) if ai else (scope, None)
+        try:
+            parts = json.loads(scope)
+        except (ValueError, TypeError):
+            return scope, None
+        if (
+            not isinstance(parts, list)
+            or len(parts) != 4
+            or not all(isinstance(item, str) and item for item in parts)
+        ):
+            return scope, None
+        shared = (
+            parts[2] == "group" and (ai or self.settings.global_group_commands)
+        ) or (parts[2] == "private" and ai and self.settings.global_private_ai)
+        return scope, GLOBAL_SCOPE if shared else None
 
     def add(self, actor: Actor, label: str, image: bytes) -> str:
         number, label, created = self.store(actor, label, image)
@@ -164,11 +192,11 @@ class Library:
             return cursor.lastrowid, label, True
 
     def browse(self, actor: Actor, keyword: str, page: int):
-        filters = (actor.scope, keyword)
+        filters = (*self.read_scopes(actor.scope, ai=False), keyword)
         with self.connect() as db:
             db.execute("BEGIN")
             count = db.execute(
-                "SELECT count(*) FROM memes WHERE scope=? AND instr(lower(label || ' ' || category), lower(?))",
+                "SELECT count(*) FROM memes WHERE scope IN (?,?) AND instr(lower(label || ' ' || category), lower(?))",
                 filters,
             ).fetchone()[0]
             if not count:
@@ -184,28 +212,38 @@ class Library:
                 raise MemeError(f"共 {pages} 页，请输入 1 至 {pages} 之间的页码。")
             rows = db.execute(
                 """SELECT id, label || CASE WHEN category='' THEN '' ELSE ' · ' || category END, preview
-                   FROM memes WHERE scope=? AND instr(lower(label || ' ' || category), lower(?))
+                   FROM memes WHERE scope IN (?,?) AND instr(lower(label || ' ' || category), lower(?))
                    ORDER BY id DESC LIMIT ? OFFSET ?""",
                 (*filters, PAGE_SIZE, (page - 1) * PAGE_SIZE),
             ).fetchall()
             return rows, count, pages
 
     def fetch(
-        self, actor: Actor, *, number: int | None = None, keyword: str = ""
+        self,
+        actor: Actor,
+        *,
+        number: int | None = None,
+        keyword: str = "",
+        include_shared: bool = True,
     ) -> bytes:
+        scopes = (
+            self.read_scopes(actor.scope, ai=False)
+            if include_shared
+            else (actor.scope, None)
+        )
         with self.connect() as db:
             if number is not None:
                 row = db.execute(
-                    "SELECT original FROM memes WHERE scope=? AND id=?",
-                    (actor.scope, number),
+                    "SELECT original FROM memes WHERE scope IN (?,?) AND id=?",
+                    (*scopes, number),
                 ).fetchone()
             else:
                 row = db.execute(
                     """SELECT original FROM memes WHERE id=(
-                        SELECT id FROM memes WHERE scope=? AND instr(lower(label || ' ' || category), lower(?))
+                        SELECT id FROM memes WHERE scope IN (?,?) AND instr(lower(label || ' ' || category), lower(?))
                         ORDER BY random() LIMIT 1
                     )""",
-                    (actor.scope, keyword),
+                    (*scopes, keyword),
                 ).fetchone()
             if not row:
                 raise MemeError("当前会话中没有匹配的表情包。可用 /表情包 列表 查看。")

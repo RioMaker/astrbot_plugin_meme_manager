@@ -1,12 +1,13 @@
 import sqlite3
 import tempfile
 import unittest
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
 from astrbot_plugin_meme_manager.ai import MemePicker, keywords
 from astrbot_plugin_meme_manager.gallery import WEB_SCOPE, Gallery, scope_key
-from astrbot_plugin_meme_manager.library import Actor, Library, Settings
+from astrbot_plugin_meme_manager.library import GLOBAL_SCOPE, Actor, Library, Settings
 from astrbot_plugin_meme_manager.media import MemeError, make_preview
 from PIL import Image
 
@@ -26,9 +27,129 @@ class GalleryTests(unittest.TestCase):
         self.actor = Actor('["qq", "123", "group", "999"]', "17", True)
         self.key = scope_key(self.actor.scope)
         self.web = scope_key(WEB_SCOPE)
+        self.shared = scope_key(GLOBAL_SCOPE)
 
     def gallery(self):
         return Gallery(Library(self.path, self.settings))
+
+    def test_shared_rows_keep_ids_bytes_and_revoke_immediately(self):
+        service = self.gallery()
+        picker = MemePicker(service.library)
+        service.upload(self.web, "戳一戳", "鼓掌", picture())
+        service.upload(self.web, "戳一戳", "后台", picture("blue"))
+        self.assertFalse(picker.has_candidates(self.actor.scope))
+        move = {"scope": self.web, "target": self.shared, "ids": [1], "confirmed": True}
+        self.assertEqual(service.move(move), {"count": 1})
+        service.update(
+            {
+                "scope": self.shared,
+                "ids": [1],
+                "category": "戳一戳",
+                "aiHint": "夸夸努力的朋友",
+            }
+        )
+        self.assertEqual(service.listing({"scope": self.web})["total"], 1)
+        view = service.listing({"scope": self.shared, "keyword": "夸夸"})
+        self.assertTrue(view["shared"])
+        self.assertEqual(view["items"][0]["id"], 1)
+        self.assertEqual(view["used"], len(picture()) + len(picture("blue")))
+        for chat in [self.actor.scope, '["another","321","group","888"]']:
+            self.assertTrue(picker.has_candidates(chat))
+            (candidate,) = picker.search(chat, "夸夸")
+            self.assertEqual(picker.original(chat, candidate), picture())
+            self.assertFalse(picker.search(chat, "后台"))
+        for other in [
+            WEB_SCOPE,
+            GLOBAL_SCOPE,
+            '["qq","123","private","999"]',
+            '["group"]',
+            "group",
+        ]:
+            self.assertFalse(picker.has_candidates(other))
+            self.assertFalse(picker.search(other, "夸夸"))
+            with self.assertRaises(MemeError):
+                picker.original(other, candidate)
+        service.update(
+            {"scope": self.shared, "ids": [1], "category": "戳一戳", "aiAllowed": False}
+        )
+        self.assertFalse(picker.has_candidates(self.actor.scope))
+        with self.assertRaises(MemeError):
+            picker.original(self.actor.scope, candidate)
+        service.update(
+            {"scope": self.shared, "ids": [1], "category": "戳一戳", "aiAllowed": True}
+        )
+        service.move({**move, "scope": self.shared, "target": self.web})
+        with self.assertRaises(MemeError):
+            picker.original(self.actor.scope, candidate)
+        self.assertEqual(service.listing({"scope": self.web})["total"], 2)
+
+    def test_shared_read_permissions_are_independent_and_never_grant_write(self):
+        service = self.gallery()
+        service.upload(self.shared, "问好", "嗨", picture())
+        service.library.remember(self.actor)
+        private = Actor('["qq","123","private","999"]', "17", True)
+        for actor in (self.actor, private):
+            with self.assertRaises(MemeError):
+                service.library.fetch(actor, number=1)
+        self.settings = replace(self.settings, global_group_commands=True)
+        service = self.gallery()
+        self.assertEqual(service.library.browse(self.actor, "嗨", 1)[1], 1)
+        self.assertEqual(service.library.fetch(self.actor, number=1), picture())
+        self.assertEqual(service.library.fetch(self.actor, keyword="问好"), picture())
+        self.assertFalse(MemePicker(service.library).has_candidates(private.scope))
+        with self.assertRaises(MemeError):
+            service.preview({"scope": self.key, "id": 1})
+        with self.assertRaises(MemeError):
+            service.library.fetch(private, number=1)
+        for label in (None, "改图"):
+            with self.assertRaises(MemeError):
+                service.library.change(self.actor, 1, new_label=label)
+        self.settings = replace(
+            self.settings, global_group_commands=False, global_private_ai=True
+        )
+        service = self.gallery()
+        self.assertTrue(MemePicker(service.library).has_candidates(private.scope))
+        with self.assertRaises(MemeError):
+            service.library.fetch(private, number=1)
+        with self.assertRaises(MemeError):
+            service.library.fetch(self.actor, number=1)
+
+    def test_shared_move_checks_boundaries_quota_duplicates_and_rolls_back(self):
+        service = self.gallery()
+        service.upload(self.web, "", "01", picture())
+        service.upload(self.web, "", "02", picture("blue"))
+        service.upload(self.shared, "", "03", picture("blue"))
+        service.library.add(self.actor, "群聊", picture("green"))
+        move = {
+            "scope": self.web,
+            "target": self.shared,
+            "ids": [1, 2],
+            "confirmed": True,
+        }
+        for patch in (
+            {},
+            {"confirmed": False},
+            {"ids": [1, 4]},
+            {"scope": self.key, "ids": [4]},
+            {"target": self.key, "ids": [1]},
+            {"target": self.web},
+        ):
+            with self.assertRaises(MemeError):
+                service.move({**move, **patch})
+        self.settings = replace(self.settings, max_items=1)
+        with self.assertRaisesRegex(MemeError, "容量"):
+            self.gallery().move({**move, "ids": [1]})
+        self.assertEqual(service.listing({"scope": self.web})["total"], 2)
+        self.assertEqual(service.listing({"scope": self.shared})["total"], 1)
+        self.assertEqual(service.listing({"scope": self.key})["total"], 1)
+
+    def test_same_image_in_group_and_shared_is_suggested_once_local_first(self):
+        service = self.gallery()
+        service.library.add(self.actor, "开心 本群", picture())
+        service.upload(self.shared, "", "开心 全局", picture())
+        service.upload(self.shared, "", "开心 共享", picture("blue"))
+        candidates = MemePicker(service.library).search(self.actor.scope, "开心")
+        self.assertEqual([c.label for c in candidates], ["开心 本群", "开心 共享"])
 
     def test_upgrade_preserves_existing_records_and_id(self):
         with sqlite3.connect(self.path) as db:
@@ -65,7 +186,7 @@ class GalleryTests(unittest.TestCase):
     def test_categorize_and_search_from_chat(self):
         service = self.gallery()
         service.library.remember(self.actor)
-        self.assertEqual(len(service.index()["scopes"]), 2)
+        self.assertEqual(len(service.index()["scopes"]), 3)
         add = service.upload(self.key, "小猫", "打招呼", picture())
         self.assertTrue(add["created"])
         self.assertFalse(service.upload(self.key, "覆盖", "标签", picture())["created"])

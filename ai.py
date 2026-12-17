@@ -1,4 +1,4 @@
-"""Small, text-only shortlists for the current chat model."""
+"""Text-only shortlists from this chat and its permitted shared library."""
 
 import re
 from collections import OrderedDict
@@ -64,8 +64,8 @@ class MemePicker:
         with self.library.connect() as db:
             return (
                 db.execute(
-                    "SELECT 1 FROM memes WHERE scope=? AND ai_allowed=1 LIMIT 1",
-                    (scope,),
+                    "SELECT 1 FROM memes WHERE scope IN (?,?) AND ai_allowed=1 LIMIT 1",
+                    self.library.read_scopes(scope, ai=True),
                 ).fetchone()
                 is not None
             )
@@ -75,11 +75,11 @@ class MemePicker:
         ranked = []
         with self.library.connect() as db:
             rows = db.execute(
-                """SELECT id, label, category, ai_hint FROM memes
-                   WHERE scope=? AND ai_allowed=1""",
-                (scope,),
+                """SELECT id, label, category, ai_hint, scope, digest FROM memes
+                   WHERE scope IN (?,?) AND ai_allowed=1""",
+                self.library.read_scopes(scope, ai=True),
             )
-            for number, label, category, hint in rows:
+            for number, label, category, hint, source, digest in rows:
                 fields = (label.casefold(), category.casefold(), hint.casefold())
                 hits = sum(any(term in text for text in fields) for term in terms)
                 if not hits:
@@ -88,19 +88,32 @@ class MemePicker:
                     term in fields or term in fields[0].split() for term in terms
                 )
                 ranked.append(
-                    (hits, exact, number, Candidate(str(number), label, category, hint))
+                    (
+                        hits,
+                        exact,
+                        source == scope,
+                        number,
+                        digest,
+                        Candidate(str(number), label, category, hint),
+                    )
                 )
         ranked.sort(reverse=True)
-        return [row[-1] for row in ranked[:MAX_RESULTS]]
+        # A group may have independently collected the same bytes before sharing.
+        results = {}
+        for *_, digest, candidate in ranked:
+            results.setdefault(digest, candidate)
+            if len(results) == MAX_RESULTS:
+                break
+        return list(results.values())
 
     def original(self, scope: str, candidate: Candidate) -> bytes:
         # An administrator may edit, disable or remove the image after search.
         with self.library.connect() as db:
             match = db.execute(
-                """SELECT original FROM memes WHERE scope=? AND id=? AND ai_allowed=1
+                """SELECT original FROM memes WHERE scope IN (?,?) AND id=? AND ai_allowed=1
                    AND label=? AND category=? AND ai_hint=?""",
                 (
-                    scope,
+                    *self.library.read_scopes(scope, ai=True),
                     candidate.id,
                     candidate.label,
                     candidate.category,

@@ -46,11 +46,13 @@
     </label>
     <button id="select" disabled><svg><use href="#batch"/></svg><span>批量管理</span></button>
   </div>
+  <p id="access" hidden></p>
   <nav id="categories" aria-label="按分类筛选"></nav>
   <div class="actions" id="actions" hidden>
     <label><input type="checkbox" id="all"> 本页全选</label>
     <span id="selected"></span>
     <button id="organize"><svg><use href="#folder"/></svg>分类</button>
+    <button id="move" hidden>移入全局共享图库</button>
     <button id="remove" class="red"><svg><use href="#trash"/></svg>删除</button>
   </div>
   <section id="status" role="status">正在读取图库…</section>
